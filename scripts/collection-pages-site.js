@@ -19,7 +19,7 @@
 // (own): the list knows it, links to it and shows it on cards, and this Worker leaves its address to the website. A
 // list page shows only the pages the website's own list page showed (unlisted pages are left out).
 
-import { renderItemFragment, renderListFragment, renderStandalonePage, renderStencilCards, renderStencilItem, renderStencilList } from "./collection-render.js";
+import { SEARCH_TITLE_MAX, leadingClause, renderItemFragment, renderListFragment, renderStandalonePage, renderStencilCards, renderStencilItem, renderStencilList } from "./collection-render.js";
 export { COLLECTIONS_RENDER_VERSION } from "./collection-render.js";
 
 const escape = (text) => String(text ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -121,13 +121,23 @@ const SWITCHES = 'a[hreflang], a[class*="lang"], [class*="lang"] a, [id*="lang"]
 // very page of the website that listed its pages: what that page says about itself (its title, its description)
 // stays, as its design does.
 // lentTitle is the title of the page lending its design: where that page's own <title> holds it among other words
-// (" | Studio"), the new title takes its place and the other words stay.
+// (" | Studio"), the new title takes its place and the other words stay. The <title> alone, when that is longer than
+// search results show, says the title's own first clause instead (leadingClause), and drops the other words if they
+// make it too long again; the page's heading and its share card keep the whole title.
 export function composeCollectionPage(shell, fragment, { title = "", summary = "", origin, canonical = "", image = "", schema = null,
   keepMain = false, ownHead = false, lentTitle = "", alternates = null, index = null, language = "", homes = null } = {}) {
-  const framed = (written) => {
+  const framedWith = (written, name) => {
     const whole = unescaped(written).replace(/\s+/g, " ").trim();
     const at = lentTitle ? whole.indexOf(lentTitle) : -1;
-    return at >= 0 && whole.length <= 300 ? `${whole.slice(0, at)}${title}${whole.slice(at + lentTitle.length)}` : title;
+    return at >= 0 && whole.length <= 300 ? `${whole.slice(0, at)}${name}${whole.slice(at + lentTitle.length)}` : name;
+  };
+  const framed = (written) => framedWith(written, title);
+  const searchTitle = (written) => {
+    const whole = framed(written);
+    const clause = whole.length > SEARCH_TITLE_MAX ? leadingClause(title) : "";
+    if (!clause) return whole;
+    const shorter = framedWith(written, clause);
+    return shorter.length <= SEARCH_TITLE_MAX ? shorter : clause;
   };
   const versions = Object.entries(alternates || {});
   const hreflang = versions.length > 1 ? versions.map(([code, path]) => {
@@ -152,18 +162,18 @@ export function composeCollectionPage(shell, fragment, { title = "", summary = "
   let titled = false, described = false;
   rewriter = rewriter.on("head", { element(element) {
     element.onEndTag((end) => {
-      if (!ownHead && !titled && title) end.before(`<title>${escape(title)}</title>`, { html: true });
+      if (!ownHead && !titled && title) end.before(`<title>${escape(searchTitle(""))}</title>`, { html: true });
       if (summary && !described) end.before(`<meta name="description" content="${escape(summary)}">`, { html: true });
     });
   } });
   if (!ownHead) {
     let words = "", drawn = false;
     rewriter = rewriter.on("title", {
-      element(element) { titled = true; element.onEndTag((end) => { if (!drawn) end.before(title); }); },
+      element(element) { titled = true; element.onEndTag((end) => { if (!drawn) end.before(searchTitle("")); }); },
       text(chunk) {
         words += chunk.text;
         if (!chunk.lastInTextNode) { chunk.remove(); return; }
-        chunk.replace(framed(words));
+        chunk.replace(searchTitle(words));
         drawn = true;
       }
     }).on('meta[property="og:title"],meta[name="twitter:title"]', { element(element) { element.setAttribute("content", framed(element.getAttribute("content") || "")); } });
@@ -289,7 +299,7 @@ export async function serveCollection(request, index, { readList, shell } = {}) 
     await page?.body?.cancel?.();
   }
   return new Response(request.method === "HEAD" ? null : renderStandalonePage(fragment, { title: meta.title, origin: url.origin, language }), {
-    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" }
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "x-ww-collection": route.list.id }
   });
 }
 

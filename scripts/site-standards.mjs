@@ -943,13 +943,27 @@ export function robotsIssues(txt, { origin = "" } = {}) {
 // `fileContents` is a change's own files that are not written yet (relative path -> contents, null for a
 // deletion): a page created together with its manifest entry is composed from the change, not from a disk
 // that does not know the page. Older site copies of the compiler have no readSharedSources; they read the disk.
-export async function pageStandardsFindings(html, { route = "/", origin = "", allowedImageNames = null, siteRoot = null, fileOverrides = null, fileContents = null, now = new Date() } = {}) {
+// `file` is the page's own file (public/privacy.html) when the caller knows it. A site may spell its pages flat, and
+// the folder spelling a route suggests (privacy/index.html) is then not in its layout/pages.json: every edit to
+// Flyloop's /privacy and /terms was refused with "Page metadata missing for privacy/index.html" (Nov 26 and 29, 2026).
+// A caller that knows only the route gets the folder spelling, then the flat one.
+export async function pageStandardsFindings(html, { route = "/", file = null, origin = "", allowedImageNames = null, siteRoot = null, fileOverrides = null, fileContents = null, now = new Date() } = {}) {
   if(siteRoot && !/<html\b|<!doctype/i.test(html)){
     const pendingManifest=fileContents?.has('layout/pages.json')?fileContents.get('layout/pages.json')!==null:null;
     const shared=pendingManifest??await access(path.join(siteRoot,'layout/pages.json')).then(()=>true).catch(()=>false);
     if(shared){const compose=await import('./compose-site-chrome.mjs');
       const sources=fileContents&&typeof compose.readSharedSources==='function'?await compose.readSharedSources(siteRoot,fileContents):null;
-      html=await compose.renderSharedSource(siteRoot,route==='/'?'index.html':route.replace(/^\//,'')+'index.html',html,sources);}
+      const own=file?String(file).replace(/\\/g,'/').replace(/^\.?\/*/,'').replace(/^public\//,''):'';
+      const folder=route==='/'?'index.html':route.replace(/^\//,'')+'index.html';
+      const flat=route!=='/'&&route.endsWith('/')?route.replace(/^\//,'').replace(/\/$/,'')+'.html':'';
+      const spellings=[...new Set([own,folder,flat].filter(Boolean))];
+      let composed=null,missing=null;
+      for(const spelling of spellings){
+        try{composed=await compose.renderSharedSource(siteRoot,spelling,html,sources);break;}
+        catch(error){if(!/^Page metadata missing/.test(String(error?.message||'')))throw error;missing??=error;}
+      }
+      if(composed===null)throw missing;
+      html=composed;}
   }
   const failures = [
     // Inline rather than imported: this module is installed into customer

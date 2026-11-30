@@ -1239,6 +1239,36 @@ async function serveManagedEventPage(env, url, route) {
   return commercePage(event.title || "Event", main, env, url);
 }
 
+// A description more than one product page has (Best Local Pub's owner gave four shirts the same words, Nov 2026): each
+// of those pages tells search engines its product's name first, so no two pages give them the same description. Read
+// as the shop's list keeps it (src/commerce/store-layout.js: plain words, first 200 characters), once per version.
+const sharedDescriptionCache = new WeakMap();
+const storeDescriptionKey = (value) => String(value || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
+function sharedStoreDescription(raw, product) {
+  const own = storeDescriptionKey(product.description);
+  if (!own || !raw) return false;
+  let shared = sharedDescriptionCache.get(raw);
+  if (!shared) {
+    const pages = new Map();
+    for (const row of [...(raw.sourceProducts || []), ...(raw.products || [])]) {
+      const text = storeDescriptionKey(row.description);
+      const route = String(row.sourcePath || "").replace(/\/+$/, "");
+      if (!text || !route) continue;
+      if (!pages.has(text)) pages.set(text, new Set());
+      pages.get(text).add(route);
+    }
+    shared = new Set([...pages].filter(([, routes]) => routes.size > 1).map(([text]) => text));
+    sharedDescriptionCache.set(raw, shared);
+  }
+  return shared.has(own);
+}
+function namedDescription(title, description) {
+  const name = String(title || "").trim();
+  const words = String(description || "").replace(/\s+/g, " ").trim();
+  if (!name || !words || words.toLowerCase().startsWith(name.toLowerCase())) return words;
+  return name + (/[.!?:]$/.test(name) ? " " : ". ") + words;
+}
+
 async function serveCommerceProductPage(request, env, pathname) {
   const snapshot = await readStoreDetail(env, pathname);
   const route = pathname.endsWith("/") ? pathname : pathname + "/";
@@ -1306,7 +1336,11 @@ async function serveCommerceProductPage(request, env, pathname) {
   const search = products.find((entry) => onPage(entry) && entry.catalog?.search)?.catalog.search || {};
   const siteName = String(STORE_SITE_NAME || "");
   const searchTitle = !search.title ? "" : !siteName || search.title.toLowerCase().includes(siteName.toLowerCase()) ? search.title : search.title + " | " + siteName;
-  return commercePage(product.title || "Product", main, env, new URL(request.url), search.description || product.description, searchTitle,
+  // The product's own words, led by its name when another product page has the same ones; the owner's search
+  // description as they wrote it.
+  const pageDescription = search.description
+    || (sharedStoreDescription(commerceSnapshotCache.raw, product) ? namedDescription(product.title, product.description) : product.description);
+  return commercePage(product.title || "Product", main, env, new URL(request.url), pageDescription, searchTitle,
     themed ? { themed: true, bodyClasses: STORE_PRODUCT_TEMPLATE.bodyClasses || [] } : {});
 }
 
@@ -2358,7 +2392,16 @@ const siteRequestHandler = {
     if (["/orders", "/orders/", "/orders/access", "/orders/access/"].includes(url.pathname)) return serveOrderHistoryPage(request, env);
     if (url.pathname.startsWith("/api/shipping-plan/")) return proxyShippingPlan(request, env);
     if (["/shipping-plan", "/shipping-plan/", "/shipping-plan/access", "/shipping-plan/access/"].includes(url.pathname)) return serveShippingPlanPage(request, env);
-    if (request.method === "GET" && !url.pathname.startsWith("/images/")
+    // The store's pages answer HEAD as they answer GET, without the body. A link check asks with HEAD, and Best Local
+    // Pub's working Store page was reported as a link that leads nowhere (Nov 2026): HEAD went past these pages to the
+    // website's files, which have no /shop/.
+    const asAsked = async (answer) => {
+      const response = await answer;
+      if (request.method !== "HEAD" || !response) return response;
+      response.body?.cancel().catch(() => {});
+      return new Response(null, response);
+    };
+    if ((request.method === "GET" || request.method === "HEAD") && !url.pathname.startsWith("/images/")
       && !url.pathname.startsWith("/media/")) {
       const collectionPage = await serveManagedShopCollection(request, env);
       if (collectionPage) return collectionPage;
@@ -2371,17 +2414,17 @@ const siteRequestHandler = {
       const commerceSnapshot = commerceRoute || policyRoute ? await readCommerceSnapshot(env) : null;
       if (policyRoute && commerceSnapshot?.enabled) {
         const policyPage = await serveStorePolicy(request, env, url, commerceSnapshot);
-        if (policyPage) return policyPage;
+        if (policyPage) return asAsked(policyPage);
       }
-      if (commerceSnapshot?.enabled && (commerceSnapshot.hiddenProductPaths || []).includes(productRoute)) return new Response("Product not found", { status: 404 });
+      if (commerceSnapshot?.enabled && (commerceSnapshot.hiddenProductPaths || []).includes(productRoute)) return asAsked(new Response("Product not found", { status: 404 }));
       if (commerceRoute && commerceSnapshot?.enabled) {
-        if (url.pathname === "/shop" || url.pathname === "/shop/") return serveCommerceShop(env, url);
-        if (url.pathname === "/cart" || url.pathname === "/cart/") return serveCommerceCart(env, url);
-        if (url.pathname === "/checkout" || url.pathname === "/checkout/") return serveCommerceCheckout(env, url);
-        if (url.pathname === "/checkout/success" || url.pathname === "/checkout/success/") return serveCommerceSuccess(env, url);
+        if (url.pathname === "/shop" || url.pathname === "/shop/") return asAsked(serveCommerceShop(env, url));
+        if (url.pathname === "/cart" || url.pathname === "/cart/") return asAsked(serveCommerceCart(env, url));
+        if (url.pathname === "/checkout" || url.pathname === "/checkout/") return asAsked(serveCommerceCheckout(env, url));
+        if (url.pathname === "/checkout/success" || url.pathname === "/checkout/success/") return asAsked(serveCommerceSuccess(env, url));
         if (dynamicProductRoute) {
           const productPage = await serveCommerceProductPage(request, env, productRoute);
-          if (productPage.status !== 404 || !PENDING_COLLECTION_SOURCES[productRoute]) return productPage;
+          if (productPage.status !== 404 || !PENDING_COLLECTION_SOURCES[productRoute]) return asAsked(productPage);
         }
       }
       const managedEvent = eventDetailRoutes(await readEventSnapshot(env))
@@ -2391,7 +2434,7 @@ const siteRequestHandler = {
         // RSVP or other details the managed event row does not represent yet.
         // Keep that page; owner-created events have no asset and use this view.
         const copiedPage = await env.ASSETS.fetch(request);
-        if (!copiedPage.ok) return serveManagedEventPage(env, url, managedEvent);
+        if (!copiedPage.ok) return asAsked(serveManagedEventPage(env, url, managedEvent));
       }
       // Not imported yet: the source page, until this site replaces it on that domain.
       const pendingSource = !managedEvent && PENDING_COLLECTION_SOURCES[productRoute];

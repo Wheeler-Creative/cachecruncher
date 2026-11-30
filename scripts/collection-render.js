@@ -239,9 +239,24 @@ export function renderListFragment(list, { language = "en", empty = "" } = {}) {
 }
 
 // A whole page for a frame or a website that cannot lend its own header and footer.
+// The most a page's <title> says and still shows whole in search results, and the least that says what the page is (the
+// website's health check judges titles by the same, src/get-found/seo-health.js).
+export const SEARCH_TITLE_MIN = 15;
+export const SEARCH_TITLE_MAX = 60;
+// A list page's title cut to its own first clause, the words before its first ": ", " - ", " – ", " — " or " | ", when
+// the whole title is longer than search results show and that clause still says what the page is. No word is added.
+// IOFMA's posts (Nov 29 2026): "Every Great Musician Was Once A Beginner: Here's How To Start" was too long a title,
+// and the repair's shorter one in the website's files never showed, because the list draws the post's page.
+export function leadingClause(title) {
+  const text = String(title ?? "").replace(/\s+/g, " ").trim();
+  if (text.length <= SEARCH_TITLE_MAX) return "";
+  const clause = (/^(.+?)(?::\s| [-–—|] )/.exec(text)?.[1] || "").trim();
+  return clause.length >= SEARCH_TITLE_MIN && clause.length <= SEARCH_TITLE_MAX ? clause : "";
+}
+
 export function renderStandalonePage(fragment, { title = "", origin = "", language = "en" } = {}) {
   return `<!doctype html><html lang="${escape(language)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`
-    + `${origin ? `<base href="${escape(origin)}/">` : ""}<title>${escape(title)}</title>${fragment.head}</head>`
+    + `${origin ? `<base href="${escape(origin)}/">` : ""}<title>${escape(leadingClause(title) || title)}</title>${fragment.head}</head>`
     + `<body style="margin:0;font-family:system-ui,sans-serif;color:#1f2328;background:#fff"><main>${fragment.body}</main></body></html>`;
 }
 
