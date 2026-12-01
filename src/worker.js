@@ -1698,7 +1698,10 @@ async function handleStoreCheckout(request, env, url) {
       newsConsent: parsed.body.newsConsent === true ? true : undefined,
       // This website can bring a cart back from a reminder's link (/api/cart-saved and the cart page that reads it), so
       // the platform may plan one. A website not yet upgraded says nothing, and none is planned for it.
-      savedCart: true
+      savedCart: true,
+      // This website can show the review form a review request links to (/order-review/), so the buyer may be asked for
+      // a review once their order has gone (src/commerce/review-requests.js).
+      reviewForm: true
     })
   });
   return new Response(response.body, {
@@ -2211,6 +2214,51 @@ const { serveShippingPlanPage, proxyShippingPlan, shippingPlanSession } = (funct
   }
   return { serveShippingPlanPage, proxyShippingPlan, shippingPlanSession };
 })({ readCommerceSnapshot, escapeStoreHtml, siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN });
+const { serveReviewPage, proxyReview } = (function createReviewRuntime({ escapeStoreHtml, siteId, siteName, platformOrigin }) {
+  const privateHeaders = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow", "x-content-type-options": "nosniff" };
+  // Product pictures may be the website's own or at the address the shop's products were brought from.
+  const pagePolicy = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self' data:; img-src 'self' https: data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+  async function serveReviewPage(request) {
+    if (!["GET", "HEAD"].includes(request.method)) return new Response("Method not allowed", { status: 405, headers: privateHeaders });
+    const html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Review your order | ' + escapeStoreHtml(siteName)
+      + '</title><meta name="robots" content="noindex,nofollow"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/order-review.css"><script src="/order-review.js" defer></script></head><body class="ww-review-page"><header class="ww-review-header"><a href="/">'
+      + escapeStoreHtml(siteName) + '</a><a href="/shop/">Store</a></header><main class="ww-review" data-ww-review><h1>Review your order</h1><p role="status">Loading...</p><noscript>JavaScript is required to write a review.</noscript></main></body></html>';
+    return new Response(request.method === "HEAD" ? null : html, { headers: { ...privateHeaders, "content-type": "text/html; charset=utf-8", "content-security-policy": pagePolicy } });
+  }
+  async function proxyReview(request, env) {
+    const url = new URL(request.url), action = url.pathname.split("/").filter(Boolean).at(-1);
+    if (!["load", "save", "stop"].includes(action) || request.method !== "POST") return Response.json({ error: "Method not allowed." }, { status: 405, headers: privateHeaders });
+    if (request.headers.get("origin") !== url.origin || !/^application\/json(?:;|$)/i.test(request.headers.get("content-type") || "")) return Response.json({ error: "Use this website to write your review." }, { status: 403, headers: privateHeaders });
+    if (!env.CONTACT_ACTOR_RATE || !env.CONTACT_SITE_RATE) return Response.json({ error: "Reviews can't be written just now." }, { status: 503, headers: privateHeaders });
+    const limits = await Promise.all([
+      env.CONTACT_ACTOR_RATE.limit({ key: "order-review:" + (request.headers.get("cf-connecting-ip") || "unknown") }),
+      env.CONTACT_SITE_RATE.limit({ key: "order-review:" + siteId })
+    ]);
+    if (limits.some(limit => !limit.success)) return Response.json({ error: "Please wait a moment and try again." }, { status: 429, headers: privateHeaders });
+    let body;
+    const reader = request.body?.getReader(), chunks = []; let size = 0;
+    if (!reader) return Response.json({ error: "Missing request." }, { status: 400, headers: privateHeaders });
+    try {
+      while (true) {
+        const { done, value } = await reader.read(); if (done) break;
+        size += value.byteLength; if (size > 65536) { await reader.cancel(); return Response.json({ error: "Your review is too long." }, { status: 413, headers: privateHeaders }); }
+        chunks.push(value);
+      }
+      const bytes = new Uint8Array(size); let offset = 0;
+      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+      const parsed = JSON.parse(new TextDecoder().decode(bytes));
+      // Only what the form sends; the website's own id, never one the page names.
+      body = { siteId, action, token: String(parsed.token || "").slice(0, 64), ...(action === "save" ? { reviews: parsed.reviews, name: parsed.name } : {}) };
+    } catch { return Response.json({ error: "Invalid request." }, { status: 400, headers: privateHeaders }); }
+    try {
+      const upstream = await fetch(platformOrigin + "/api/site-review", { method: "POST", redirect: "manual", headers: { accept: "application/json", "content-type": "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
+      // A redirect is refused, not followed, so the token never travels to a second address.
+      if (upstream.type === "opaqueredirect" || (upstream.status >= 300 && upstream.status < 400)) { await upstream.body?.cancel().catch(() => {}); throw new Error("redirect"); }
+      return new Response(upstream.body, { status: upstream.status, headers: { ...privateHeaders, "content-type": "application/json; charset=utf-8" } });
+    } catch { return Response.json({ error: "Reviews can't be written just now. Please try again in a minute." }, { status: 503, headers: privateHeaders }); }
+  }
+  return { serveReviewPage, proxyReview };
+})({ escapeStoreHtml, siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN });
 
 // The website's icon (docs/site-icon.md): the picture the owner chose, or the website's initials on its own button
 // colour, drawn here. The choice is a small public record in storage, read at most once a minute, so it takes effect
@@ -2392,6 +2440,8 @@ const siteRequestHandler = {
     if (["/orders", "/orders/", "/orders/access", "/orders/access/"].includes(url.pathname)) return serveOrderHistoryPage(request, env);
     if (url.pathname.startsWith("/api/shipping-plan/")) return proxyShippingPlan(request, env);
     if (["/shipping-plan", "/shipping-plan/", "/shipping-plan/access", "/shipping-plan/access/"].includes(url.pathname)) return serveShippingPlanPage(request, env);
+    if (url.pathname.startsWith("/api/order-review/")) return proxyReview(request, env);
+    if (["/order-review", "/order-review/"].includes(url.pathname)) return serveReviewPage(request);
     // The store's pages answer HEAD as they answer GET, without the body. A link check asks with HEAD, and Best Local
     // Pub's working Store page was reported as a link that leads nowhere (Nov 2026): HEAD went past these pages to the
     // website's files, which have no /shop/.
