@@ -1,0 +1,32 @@
+.ww-review-page{margin:0;background:var(--paper,#fff);color:var(--ink,#191c21);line-height:1.5;letter-spacing:0}
+.ww-review-header,.ww-review{width:min(720px,calc(100% - 32px));margin:0 auto;box-sizing:border-box}
+.ww-review-header{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:20px 0;border-bottom:1px solid #d8dee0;flex-wrap:wrap}
+.ww-review-header a{color:inherit;text-decoration:underline;overflow-wrap:anywhere}
+main.ww-review{display:block;padding:28px 0 48px;min-height:60vh}
+.ww-review h1{font-size:1.6rem;line-height:1.2;margin:0 0 16px;letter-spacing:0}
+.ww-review h1:focus{outline:none}
+.ww-review h2{font-size:1.15rem;line-height:1.3;margin:0;overflow-wrap:anywhere}
+.ww-review-form{display:grid;gap:20px;margin-top:24px}
+.ww-review-product{display:grid;gap:14px;padding:20px 0;border-top:1px solid #d8dee0}
+.ww-review-product-head{display:flex;align-items:center;gap:14px}
+.ww-review-product-head img{width:72px;height:72px;object-fit:cover;border-radius:6px;flex:none;background:#f1f3f4}
+.ww-review label{display:grid;gap:6px;font-weight:600}
+.ww-review input[type=text],.ww-review textarea{font:inherit;font-weight:400;width:100%;box-sizing:border-box;min-height:44px;padding:10px 12px;border:1px solid #8b9599;border-radius:4px;background:#fff;color:#191c21}
+.ww-review textarea{resize:vertical;min-height:110px}
+.ww-review-stars{border:0;margin:0;padding:0;min-width:0}
+.ww-review-stars legend{font-weight:600;padding:0;margin-bottom:6px}
+.ww-review-star-row{display:inline-flex;gap:2px}
+.ww-review-star-row input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+.ww-review-star-row label{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;font-size:32px;line-height:1;cursor:pointer;color:#8b9599;font-weight:400}
+.ww-review-star-row label.on{color:#b26b00}
+.ww-review-star-row input:focus-visible+label{outline:3px solid #167464;outline-offset:2px;border-radius:4px}
+.ww-review-star-words{display:inline-block;margin-left:10px;color:#4b5459;font-size:.95rem;vertical-align:middle}
+.ww-review-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.ww-review-help{color:#4b5459;font-size:.95rem;margin:0}
+.ww-review button{font:inherit;cursor:pointer;min-height:44px;padding:10px 20px;border-radius:4px;border:1px solid #191c21;background:#191c21;color:#fff;justify-self:start;max-width:100%}
+.ww-review button:disabled{cursor:default;opacity:.6}
+.ww-review :focus-visible{outline:3px solid #167464;outline-offset:3px}
+.ww-review [role=alert]{color:#9a2525;overflow-wrap:anywhere}
+.ww-review a{color:inherit}
+.ww-review-done{padding-left:20px}
+@media(max-width:600px){.ww-review-star-row label{width:40px;font-size:28px}.ww-review button{width:100%;white-space:normal}}

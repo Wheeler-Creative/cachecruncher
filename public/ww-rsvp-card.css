@@ -1,0 +1,139 @@
+/* The invitation card (public/ww-rsvp-card.js): its six designs, its openings and the canvas its effect falls on.
+   Colours and type come in as custom properties on .wwc-stage (--wwc-paper, --wwc-ink, --wwc-accent, --wwc-envelope,
+   --wwc-heading, --wwc-body). The card and whatever covers it share one grid cell, so the cover sits exactly over the
+   card and nothing jumps when it goes. Timings here match the lengths drawCard waits before calling onOpened. */
+
+.wwc-stage { position: relative; isolation: isolate; color: var(--wwc-ink); font-family: var(--wwc-body); }
+/* The effect falls over the card (in front of it), and never takes a press. */
+.wwc-effect { position: absolute; inset: -24px; width: calc(100% + 48px); height: calc(100% + 48px); pointer-events: none; z-index: 2; }
+.wwc-stage.is-page .wwc-effect { position: fixed; inset: 0; width: 100vw; height: 100vh; }
+.wwc-wrap { position: relative; z-index: 1; display: grid; justify-items: center; perspective: 1400px; }
+.wwc-wrap > * { grid-area: 1 / 1; }
+
+/* ── The card ──────────────────────────────────────────────────────────────────────────────────────────────────── */
+.wwc-card {
+  position: relative; overflow: hidden; width: min(100%, 560px); box-sizing: border-box; align-self: start;
+  background: var(--wwc-paper); color: var(--wwc-ink); border-radius: 4px; padding: 14px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .08), 0 28px 60px -18px rgba(0, 0, 0, .35); text-align: center;
+}
+.wwc-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .16; }
+.wwc-inner {
+  position: relative; border: 1px solid color-mix(in srgb, var(--wwc-accent) 70%, transparent); outline: 1px solid color-mix(in srgb, var(--wwc-accent) 35%, transparent);
+  outline-offset: -7px; padding: clamp(28px, 7vw, 52px) clamp(18px, 6vw, 44px);
+}
+.wwc-inner > * { margin: 0; }
+.wwc-monogram { font-family: var(--wwc-heading); color: var(--wwc-accent-text, var(--wwc-accent)); font-size: clamp(24px, 6vw, 32px); letter-spacing: .2em; margin-bottom: 18px; }
+.wwc-picture { display: block; width: 100%; max-height: 340px; object-fit: cover; border-radius: 2px; margin: 0 auto 22px; }
+.wwc-to { font-size: 12px; letter-spacing: .22em; text-transform: uppercase; color: var(--wwc-accent-text, var(--wwc-accent)); margin-bottom: 16px; }
+.wwc-kicker { font-size: clamp(14px, 3.6vw, 16px); line-height: 1.5; margin-bottom: 12px; }
+.wwc-heading { font-family: var(--wwc-heading); font-weight: 400; font-size: clamp(32px, 8.5vw, 54px); line-height: 1.12; letter-spacing: .01em; overflow-wrap: anywhere; }
+.wwc-ornament { position: relative; width: 120px; height: 14px; margin: 18px auto 20px; }
+.wwc-ornament::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: linear-gradient(90deg, transparent, var(--wwc-accent) 30%, var(--wwc-accent) 70%, transparent); }
+.wwc-ornament::after { content: ""; position: absolute; left: 50%; top: 50%; width: 7px; height: 7px; background: var(--wwc-accent); transform: translate(-50%, -50%) rotate(45deg); }
+.wwc-body { font-size: clamp(15px, 3.8vw, 17px); line-height: 1.65; margin: 0 0 12px; }
+.wwc-events { list-style: none; padding: 0; margin: 22px 0 4px; display: grid; gap: 16px; }
+.wwc-event { display: grid; gap: 3px; }
+.wwc-event-name { font-family: var(--wwc-heading); font-size: clamp(17px, 4.4vw, 20px); letter-spacing: .06em; color: var(--wwc-accent-text, var(--wwc-accent)); }
+.wwc-event-when, .wwc-event-place { font-size: 15px; line-height: 1.45; }
+.wwc-closing { margin-top: 20px; font-style: italic; font-size: 15px; line-height: 1.5; }
+
+/* ── Designs ───────────────────────────────────────────────────────────────────────────────────────────────────── */
+.wwc-design-deco .wwc-inner { border-width: 2px; outline-width: 1px; outline-offset: -9px; }
+.wwc-design-deco .wwc-inner::before, .wwc-design-deco .wwc-inner::after {
+  content: ""; position: absolute; width: 46px; height: 46px; border: 2px solid var(--wwc-accent); pointer-events: none;
+}
+.wwc-design-deco .wwc-inner::before { top: 14px; left: 14px; border-right: 0; border-bottom: 0; box-shadow: -6px -6px 0 -4px var(--wwc-accent); }
+.wwc-design-deco .wwc-inner::after { bottom: 14px; right: 14px; border-left: 0; border-top: 0; box-shadow: 6px 6px 0 -4px var(--wwc-accent); }
+.wwc-design-deco .wwc-heading { text-transform: uppercase; letter-spacing: .14em; font-size: clamp(26px, 7vw, 42px); }
+.wwc-design-deco .wwc-to, .wwc-design-deco .wwc-event-name { letter-spacing: .3em; text-transform: uppercase; font-size: 13px; }
+.wwc-design-deco .wwc-ornament { width: 76px; height: 38px; }
+.wwc-design-deco .wwc-ornament::before { top: auto; bottom: 0; }
+.wwc-design-deco .wwc-ornament::after {
+  width: 76px; height: 38px; top: auto; bottom: 0; transform: translateX(-50%); border-radius: 76px 76px 0 0; background:
+    repeating-conic-gradient(from -90deg at 50% 100%, var(--wwc-accent) 0deg 4deg, transparent 4deg 15deg);
+}
+.wwc-design-garden .wwc-card { border-radius: 10px; }
+.wwc-design-garden .wwc-inner { border-radius: 6px; outline: none; }
+.wwc-design-garden .wwc-ornament::after { width: 18px; height: 9px; border-radius: 9px 0; transform: translate(-50%, -50%) rotate(-20deg); }
+.wwc-design-modern .wwc-inner { border: 0; outline: none; border-top: 3px solid var(--wwc-accent); }
+.wwc-design-modern .wwc-heading { font-weight: 700; letter-spacing: -.01em; }
+.wwc-design-modern .wwc-ornament::after { display: none; }
+.wwc-design-midnight .wwc-card {
+  background:
+    radial-gradient(1px 1px at 12% 18%, rgba(255, 255, 255, .7), transparent), radial-gradient(1px 1px at 82% 12%, rgba(255, 255, 255, .6), transparent),
+    radial-gradient(1.5px 1.5px at 70% 78%, rgba(255, 255, 255, .5), transparent), radial-gradient(1px 1px at 22% 86%, rgba(255, 255, 255, .6), transparent),
+    radial-gradient(1px 1px at 48% 6%, rgba(255, 255, 255, .5), transparent), var(--wwc-paper);
+}
+.wwc-design-blush .wwc-card { border-radius: 14px; }
+.wwc-design-blush .wwc-inner { border-radius: 10px; outline-offset: -6px; }
+
+/* ── Openings ──────────────────────────────────────────────────────────────────────────────────────────────────── */
+/* Envelope: the flap opens, a card rises out of it, the envelope falls away and the card itself comes forward. */
+.wwc-envelope { position: relative; align-self: start; width: min(100%, 460px); aspect-ratio: 1.5; cursor: pointer; filter: drop-shadow(0 24px 26px rgba(0, 0, 0, .28)); }
+.wwc-envelope > div { position: absolute; border-radius: 6px; }
+.wwc-envelope-back { inset: 0; background: var(--wwc-envelope); }
+.wwc-peek { left: 7%; right: 7%; top: 7%; height: 86%; z-index: 1; display: grid; place-items: center; background: var(--wwc-paper); border: 1px solid var(--wwc-accent);
+  border-radius: 3px !important; font-family: var(--wwc-heading); font-size: clamp(22px, 6vw, 30px); letter-spacing: .2em; color: var(--wwc-accent-text, var(--wwc-accent)); }
+.wwc-envelope-front { inset: 0; z-index: 2; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 11%;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--wwc-envelope) 92%, #fff), color-mix(in srgb, var(--wwc-envelope) 90%, #000));
+  clip-path: polygon(0 0, 50% 54%, 100% 0, 100% 100%, 0 100%); }
+.wwc-envelope-name { margin: 0; max-width: 80%; font-family: var(--wwc-heading); font-size: clamp(18px, 4.8vw, 24px); color: var(--wwc-envelope-ink, var(--wwc-ink)); text-align: center; line-height: 1.25; }
+.wwc-flap { left: 0; right: 0; top: 0; height: 58%; z-index: 3; transform-origin: top; background: color-mix(in srgb, var(--wwc-envelope) 86%, #000);
+  clip-path: polygon(0 0, 100% 0, 50% 100%); }
+/* The seal at the flap's tip, with the monogram; it breaks as the flap lifts. */
+.wwc-envelope > .wwc-envelope-seal { left: 50%; top: 58%; z-index: 4; width: 58px; height: 58px; border-radius: 50%; transform: translate(-50%, -50%); display: grid; place-items: center;
+  background: radial-gradient(circle at 34% 30%, color-mix(in srgb, var(--wwc-accent) 65%, #fff), var(--wwc-accent) 55%, color-mix(in srgb, var(--wwc-accent) 60%, #000));
+  box-shadow: 0 3px 8px rgba(0, 0, 0, .3), inset 0 0 0 3px color-mix(in srgb, var(--wwc-accent) 80%, #000); }
+.wwc-envelope-seal .wwc-seal-mark { font-size: 13px; letter-spacing: .04em; white-space: nowrap; }
+.wwc-open-envelope:not(.is-playing) .wwc-card { visibility: hidden; height: 0; padding: 0; }
+.wwc-open-envelope.is-playing .wwc-envelope-seal { animation: wwc-break .35s ease-in both; }
+.wwc-open-envelope.is-playing .wwc-flap { animation: wwc-flap .75s ease-in-out .2s both; }
+.wwc-open-envelope.is-playing .wwc-peek { animation: wwc-peek .95s cubic-bezier(.3, .7, .3, 1) .6s both; }
+.wwc-open-envelope.is-playing .wwc-envelope { animation: wwc-fall .7s ease-in 1.55s both; }
+.wwc-open-envelope.is-playing .wwc-card { animation: wwc-forward 1s cubic-bezier(.2, .7, .2, 1) 1.7s both; }
+@keyframes wwc-flap { 0% { transform: rotateX(0); z-index: 3; } 49% { z-index: 3; } 50% { z-index: 0; } 100% { transform: rotateX(180deg); z-index: 0; } }
+@keyframes wwc-peek { to { transform: translateY(-62%); } }
+@keyframes wwc-fall { to { opacity: 0; transform: translateY(40px) scale(.94); } }
+@keyframes wwc-forward { from { opacity: 0; transform: translateY(36px) scale(.96); } to { opacity: 1; transform: none; } }
+
+/* Seal: a wax seal holds two halves shut; it breaks, and they fold away. */
+.wwc-cover { position: relative; align-self: stretch; width: min(100%, 560px); cursor: pointer; }
+.wwc-half { position: absolute; left: 0; right: 0; height: 50.5%; background: color-mix(in srgb, var(--wwc-envelope) 94%, #000);
+  border: 1px solid color-mix(in srgb, var(--wwc-accent) 50%, transparent); box-sizing: border-box; backface-visibility: hidden; }
+.wwc-half-top { top: 0; transform-origin: top; border-radius: 4px 4px 0 0; box-shadow: 0 2px 6px rgba(0, 0, 0, .15); }
+.wwc-half-bottom { bottom: 0; transform-origin: bottom; border-radius: 0 0 4px 4px; }
+.wwc-seal { position: absolute; left: 50%; top: 50%; width: 92px; height: 92px; transform: translate(-50%, -50%); border-radius: 50%; display: grid; place-items: center;
+  background: radial-gradient(circle at 34% 30%, color-mix(in srgb, var(--wwc-accent) 65%, #fff), var(--wwc-accent) 55%, color-mix(in srgb, var(--wwc-accent) 60%, #000));
+  box-shadow: 0 6px 16px rgba(0, 0, 0, .35), inset 0 0 0 5px color-mix(in srgb, var(--wwc-accent) 80%, #000); }
+.wwc-seal-mark { font-family: var(--wwc-heading); font-size: 22px; letter-spacing: .08em; color: color-mix(in srgb, var(--wwc-accent) 40%, #000); }
+.wwc-open-seal.is-playing .wwc-seal { animation: wwc-break .6s ease-in both; }
+.wwc-open-seal.is-playing .wwc-half-top { animation: wwc-fold-up 1.1s cubic-bezier(.5, 0, .3, 1) .5s both; }
+.wwc-open-seal.is-playing .wwc-half-bottom { animation: wwc-fold-down 1.1s cubic-bezier(.5, 0, .3, 1) .55s both; }
+@keyframes wwc-break { 30% { transform: translate(-50%, -50%) scale(1.12); } 100% { transform: translate(-50%, -50%) scale(.6) rotate(-24deg); opacity: 0; } }
+@keyframes wwc-fold-up { to { transform: rotateX(-110deg); opacity: 0; } }
+@keyframes wwc-fold-down { to { transform: rotateX(110deg); opacity: 0; } }
+
+/* Curtains: two drapes part to either side. */
+.wwc-curtains { overflow: hidden; border-radius: 4px; }
+.wwc-curtain { position: absolute; top: 0; bottom: 0; width: 50.5%;
+  background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--wwc-accent) 78%, #000) 0 12px, var(--wwc-accent) 12px 22px, color-mix(in srgb, var(--wwc-accent) 88%, #000) 22px 30px); }
+.wwc-curtain-left { left: 0; box-shadow: inset -12px 0 18px rgba(0, 0, 0, .25); }
+.wwc-curtain-right { right: 0; box-shadow: inset 12px 0 18px rgba(0, 0, 0, .25); }
+.wwc-open-curtain.is-playing .wwc-curtain-left { animation: wwc-part-left 1.9s cubic-bezier(.6, 0, .25, 1) .15s both; }
+.wwc-open-curtain.is-playing .wwc-curtain-right { animation: wwc-part-right 1.9s cubic-bezier(.6, 0, .25, 1) .15s both; }
+@keyframes wwc-part-left { to { transform: translateX(-104%) scaleX(.6); transform-origin: left; } }
+@keyframes wwc-part-right { to { transform: translateX(104%) scaleX(.6); transform-origin: right; } }
+
+/* Unfold and rise: the card itself moves. */
+.wwc-open-unfold:not(.is-playing) .wwc-card, .wwc-open-rise:not(.is-playing) .wwc-card { opacity: 0; }
+.wwc-open-unfold.is-playing .wwc-card { transform-origin: top; animation: wwc-unfold 1.4s cubic-bezier(.2, .75, .25, 1) both; }
+.wwc-open-rise.is-playing .wwc-card { animation: wwc-forward 1.2s cubic-bezier(.2, .7, .2, 1) both; }
+@keyframes wwc-unfold { from { opacity: .2; transform: rotateX(-86deg); } 60% { opacity: 1; } to { opacity: 1; transform: none; } }
+
+/* Opened, or still from the start: the card alone. */
+.wwc-stage.is-open .wwc-envelope, .wwc-stage.is-open .wwc-cover, .wwc-stage.is-still .wwc-envelope, .wwc-stage.is-still .wwc-cover { display: none; }
+.wwc-stage.is-still .wwc-card { animation: none; visibility: visible; height: auto; padding: 14px; opacity: 1; }
+
+@media (prefers-reduced-motion: reduce) {
+  .wwc-stage *, .wwc-stage *::before, .wwc-stage *::after { animation-duration: .01ms !important; animation-delay: 0s !important; }
+}

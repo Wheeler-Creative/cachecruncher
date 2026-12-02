@@ -103,6 +103,9 @@ export function resolveContent(response, document, options = {}) {
   }
 }
 
+// The page a review request links to, served by the website's Worker as it is (see serve()).
+export const ORDER_REVIEW_PAGE = /^\/order-review\/?$/;
+
 // True only for a page. A stylesheet, a photograph or a JSON endpoint has
 // nothing to resolve, and an error page is not the owner's content.
 export function resolvable(response) {
@@ -715,6 +718,10 @@ export function withSiteContent(handler, options = {}) {
         } catch { /* fall through to the site */ }
       }
       response ||= await handler.fetch(request, env, ctx);
+      // The page a review request links to (scripts/commerce/review-runtime.mjs) goes out as the website's Worker served
+      // it: it is about one order, carries its link's key, and has its own strict policy, so it gets no menu, account
+      // link, pop-up, sign-up form, tag, credit or editor's content (docs/commerce/review-requests.md).
+      if (ORDER_REVIEW_PAGE.test(new URL(request.url).pathname)) return response;
       // The site's own Worker makes <loc> absolute; the image entries added beside them need the same.
       if (request.method === "GET" && response.ok && new URL(request.url).pathname === "/sitemap.xml") {
         try {

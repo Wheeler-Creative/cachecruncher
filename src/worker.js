@@ -2215,7 +2215,8 @@ const { serveShippingPlanPage, proxyShippingPlan, shippingPlanSession } = (funct
   return { serveShippingPlanPage, proxyShippingPlan, shippingPlanSession };
 })({ readCommerceSnapshot, escapeStoreHtml, siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN });
 const { serveReviewPage, proxyReview } = (function createReviewRuntime({ escapeStoreHtml, siteId, siteName, platformOrigin }) {
-  const privateHeaders = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow", "x-content-type-options": "nosniff" };
+  // no-transform: Cloudflare adds nothing to these answers either (its analytics beacon, which the page's policy refuses).
+  const privateHeaders = { "cache-control": "no-store, no-transform", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow", "x-content-type-options": "nosniff" };
   // Product pictures may be the website's own or at the address the shop's products were brought from.
   const pagePolicy = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self' data:; img-src 'self' https: data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
   async function serveReviewPage(request) {
@@ -2259,6 +2260,90 @@ const { serveReviewPage, proxyReview } = (function createReviewRuntime({ escapeS
   }
   return { serveReviewPage, proxyReview };
 })({ escapeStoreHtml, siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN });
+const { routeRsvp } = (function createRsvpRuntime({ siteId, siteName, platformOrigin, version = 1, assetsFromPlatform = false }) {
+  const files = ["ww-rsvp.js", "ww-rsvp.css", "ww-rsvp-card.js", "ww-rsvp-card.css"];
+  const privateHeaders = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow", "x-content-type-options": "nosniff" };
+  // The card's pictures may be the website's own or anywhere on https; the page talks only to its own website.
+  const pagePolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https: data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+  const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...privateHeaders, "content-type": "application/json; charset=utf-8" } });
+
+  function servePage(request) {
+    if (!["GET", "HEAD"].includes(request.method)) return new Response("Method not allowed", { status: 405, headers: { ...privateHeaders, allow: "GET, HEAD" } });
+    const html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+      + '<title>Invitation' + (siteName ? ' | ' + escape(siteName) : '') + '</title><meta name="robots" content="noindex,nofollow"><meta name="color-scheme" content="light">'
+      + '<link rel="stylesheet" href="/ww-rsvp-card.css"><link rel="stylesheet" href="/ww-rsvp.css"><script type="module" src="/ww-rsvp.js"></script></head>'
+      + '<body class="wwr-body"><main class="wwr" data-ww-rsvp data-site-name="' + escape(siteName) + '"><p class="wwr-loading" role="status">Opening your invitation…</p>'
+      + '<noscript><p class="wwr-loading">Please turn on JavaScript to open your invitation.</p></noscript></main></body></html>';
+    return new Response(request.method === "HEAD" ? null : html, { headers: { ...privateHeaders, "content-type": "text/html; charset=utf-8", "content-security-policy": pagePolicy, "x-ww-rsvp": String(version) } });
+  }
+
+  // A website hosted as written has none of the page's files: they come from the platform, as they are there.
+  async function serveFile(request, name) {
+    if (!["GET", "HEAD"].includes(request.method)) return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
+    try {
+      const upstream = await fetch(platformOrigin + "/" + name, { redirect: "manual", signal: AbortSignal.timeout(10000) });
+      if (!upstream.ok) { await upstream.body?.cancel().catch(() => {}); return new Response("Not found", { status: 404 }); }
+      return new Response(request.method === "HEAD" ? null : upstream.body, { headers: {
+        "content-type": name.endsWith(".css") ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
+        "cache-control": "public, max-age=300", "x-content-type-options": "nosniff" } });
+    } catch { return new Response("Unavailable", { status: 503, headers: { "retry-after": "30" } }); }
+  }
+
+  async function proxy(request, env) {
+    const url = new URL(request.url), action = url.pathname.split("/").filter(Boolean).at(-1);
+    if (!["load", "save"].includes(action) || request.method !== "POST") return reply({ error: "Method not allowed." }, 405);
+    if (request.headers.get("origin") !== url.origin || !/^application\/json(?:;|$)/i.test(request.headers.get("content-type") || "")) return reply({ error: "Use the invitation's own page to reply." }, 403);
+    // A built website counts its visitors' calls (its contact form's limits); one hosted as written leaves it to the platform.
+    if (env?.CONTACT_ACTOR_RATE && env?.CONTACT_SITE_RATE) {
+      const limits = await Promise.all([
+        env.CONTACT_ACTOR_RATE.limit({ key: "rsvp:" + (request.headers.get("cf-connecting-ip") || "unknown") }),
+        env.CONTACT_SITE_RATE.limit({ key: "rsvp:" + siteId })
+      ]);
+      if (limits.some((limit) => !limit.success)) return reply({ error: "Please wait a moment and try again." }, 429);
+    }
+    let body;
+    const reader = request.body?.getReader(), chunks = []; let size = 0;
+    if (!reader) return reply({ error: "Missing request." }, 400);
+    try {
+      while (true) {
+        const { done, value } = await reader.read(); if (done) break;
+        size += value.byteLength; if (size > 65536) { await reader.cancel(); return reply({ error: "Your reply is too long." }, 413); }
+        chunks.push(value);
+      }
+      const bytes = new Uint8Array(size); let offset = 0;
+      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+      const parsed = JSON.parse(new TextDecoder().decode(bytes));
+      // Only what the page sends, and this website's own id, never one the page names.
+      body = { siteId, action, code: String(parsed.code || "").slice(0, 32), ...(action === "save" ? { reply: parsed.reply, ...(typeof parsed.version === "string" ? { version: parsed.version.slice(0, 40) } : {}) } : {}) };
+    } catch { return reply({ error: "Invalid request." }, 400); }
+    try {
+      const upstream = await fetch(platformOrigin + "/api/site-rsvp", { method: "POST", redirect: "manual", headers: { accept: "application/json", "content-type": "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
+      // A redirect is refused, not followed, so the code never travels to a second address.
+      if (upstream.type === "opaqueredirect" || (upstream.status >= 300 && upstream.status < 400)) { await upstream.body?.cancel().catch(() => {}); throw new Error("redirect"); }
+      return new Response(upstream.body, { status: upstream.status, headers: { ...privateHeaders, "content-type": "application/json; charset=utf-8" } });
+    } catch { return reply({ error: "Replies can't be sent just now. Please try again in a minute." }, 503); }
+  }
+
+  // The page, its calls, and (hosted as written) its files; anything else is not this runtime's. ownPage answers the
+  // website's own file at the address, if it has one (a built website's ASSETS), and it wins unless the link is an
+  // invitation's.
+  async function routeRsvp(request, env, { ownPage } = {}) {
+    const url = new URL(request.url), pathname = url.pathname;
+    if (pathname === "/rsvp" || pathname === "/rsvp/") {
+      if (ownPage && !url.searchParams.has("invite") && ["GET", "HEAD"].includes(request.method)) {
+        const own = await Promise.resolve().then(() => ownPage(request)).catch(() => null);
+        if (own && own.status < 400) return own;
+        await own?.body?.cancel().catch(() => {});
+      }
+      return servePage(request);
+    }
+    if (pathname.startsWith("/api/rsvp/")) return proxy(request, env);
+    if (assetsFromPlatform && files.includes(pathname.slice(1))) return serveFile(request, pathname.slice(1));
+    return null;
+  }
+  return { routeRsvp };
+})({ siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN, version: 1 });
 
 // The website's icon (docs/site-icon.md): the picture the owner chose, or the website's initials on its own button
 // colour, drawn here. The choice is a small public record in storage, read at most once a minute, so it takes effect
@@ -2413,7 +2498,9 @@ const siteRequestHandler = {
         // A short key of the token, so the platform can tell a stale one and replace it; it reveals nothing usable.
         ...(env.WW_FORM_DELIVERY_TOKEN ? { platformDeliveryKey: await formTokenKey(env.WW_FORM_DELIVERY_TOKEN) } : {}),
         turnstileEnabled: formCheckCapabilities(env).formCheckProvider === "turnstile",
-        siteApi: SITE_API_PREFIX
+        siteApi: SITE_API_PREFIX,
+        // The invitation page (/rsvp/) and its replies, at this version (scripts/invitations/rsvp-runtime.mjs).
+        rsvp: 1
       }, {
         headers: { "cache-control": "no-store" }
       });
@@ -2426,6 +2513,10 @@ const siteRequestHandler = {
     if (url.pathname === "/api/updates" && request.method === "GET") return serveUpdateSnapshot(request, env);
     if (url.pathname === "/api/subscribe") return handleSubscriberCapture(request, env);
     if (url.pathname === "/api/join") return handleSignupJoin(request, env);
+    // A household's invitation (/rsvp/) and its replies (scripts/invitations/rsvp-runtime.mjs). A page of the website's
+    // own at /rsvp/ wins unless the link is an invitation's.
+    const invitation = await routeRsvp(request, env, { ownPage: () => env.ASSETS.fetch(request) });
+    if (invitation) return invitation;
     if (url.pathname === "/api/store") {
       return request.method === "GET" ? serveCommerceSnapshot(request, env)
         : new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
