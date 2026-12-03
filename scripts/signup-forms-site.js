@@ -5,8 +5,10 @@
 //   print as a QR code;
 // - draws a form where a page's content holds <div data-ww-signup="<slug>"></div>, and above the site's footer on the
 //   pages the owner chose;
-// - adds one form as a pop-up on the pages the owner chose: it opens once a visitor has been on the page a few seconds,
-//   not again for the days the owner chose once they close it, and never again once they sign up;
+// - adds one form as a pop-up on the pages the owner chose: it opens once a visitor has been on the page a few seconds
+//   (or, where the owner chose, when their mouse leaves through the top of the window), not again for the days the
+//   owner chose once they close it, and never again once they sign up; where the owner chose, a small tab stays at the
+//   bottom corner after it is closed and opens it again;
 // - answers /join/confirm/, the link in the confirmation email, with the platform's page drawn in the website's look.
 // Every form posts to the website's /api/join (scripts/scaffold-site-build.mjs handleSignupJoin) with the site's bot
 // check. Everything comes from the website's own address, so a strict Content-Security-Policy ('self') still allows it.
@@ -14,12 +16,17 @@
 import { buttonClass, wordsFor } from "./signups-site.js";
 import { composeCollectionPage } from "./collection-pages-site.js";
 
-export const SIGNUP_FORMS_RENDER_VERSION = 1;
+// 2: the pop-up's tab, its exit trigger and its decline link (a page of version 1 has none of them).
+export const SIGNUP_FORMS_RENDER_VERSION = 2;
 export const SIGNUP_FORMS_SCRIPT_PATH = "/_ww/signup-forms.js";
 export const JOIN_PREFIX = "/join/";
 export const JOIN_CONFIRM_PATH = "/join/confirm/";
 // Form addresses the website keeps for itself.
 export const RESERVED_SLUGS = Object.freeze(["confirm"]);
+// When a pop-up opens by itself: after its delay, or when the visitor's mouse leaves through the top of the window.
+export const POPUP_TRIGGERS = Object.freeze(["delay", "exit"]);
+// The bottom corner a pop-up's tab sits in.
+export const TEASER_SIDES = Object.freeze(["right", "left"]);
 const PLATFORM_ORIGINS = ["https://jaybirddigital.com", "https://dev.jaybirddigital.com", "https://wheelerswebsites-staging.jaybirddigital.workers.dev"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
@@ -55,8 +62,15 @@ function parseForm(entry) {
     joinsNews: entry.joinsNews === true, promise: line(entry.promise, 200),
     section: sectionPages,
     popup: popupPages === "all" || popupPages.length
-      ? { pages: popupPages, delay: whole(display.popup.delay, 0, 60, 5), again: whole(display.popup.again, 1, 90, 30) } : null
+      ? { pages: popupPages, delay: whole(display.popup.delay, 0, 60, 5), again: whole(display.popup.again, 1, 90, 30),
+        trigger: POPUP_TRIGGERS.includes(display.popup.trigger) ? display.popup.trigger : "delay",
+        teaser: teaserOf(display.popup.teaser), decline: line(display.popup.decline, 40) } : null
   };
+}
+// A pop-up's tab: its words (30 characters at most) and its corner; null for none.
+function teaserOf(entry) {
+  const text = line(entry?.text, 30);
+  return text ? { text, side: TEASER_SIDES.includes(entry.side) ? entry.side : "right" } : null;
 }
 
 // The published file, read strictly: a file for another website, or one whose forms cannot take sign-ups yet (the
@@ -100,18 +114,31 @@ export const SIGNUP_FORMS_STYLE = "<style>.ww-join{padding:clamp(2rem,5vw,3.5rem
   + ".ww-join-form{display:grid;gap:.75rem}.ww-join-field{display:grid;gap:.3rem;font-size:.95em}"
   + ".ww-join-field input{font:inherit;padding:.7em .9em;border:1px solid rgba(0,0,0,.3);border-radius:.4em;background:#fff;color:#111;min-width:0}"
   + ".ww-join-form button[type=submit]{justify-self:start}.ww-join-form button[type=submit]:not([class]){font:inherit;padding:.75em 1.5em;border:0;border-radius:.4em;background:#1f2937;color:#fff;cursor:pointer}"
-  + ".ww-join-note{margin:0;font-size:.88em;opacity:.85}.ww-join-status{margin:0;font-size:.95em}.ww-join-status:empty{display:none}"
+  + ".ww-join-note{margin:0;font-size:.88em}.ww-join-status{margin:0;font-size:.95em}.ww-join-status:empty{display:none}"
   + ".ww-join-done{font-size:1.05em;margin:0}.ww-join-hidden{position:absolute!important;left:-10000px;width:1px;height:1px;overflow:hidden}"
   + ".ww-join-popup{width:min(30rem,calc(100% - 2rem));padding:clamp(1.5rem,4vw,2.2rem);border:0;border-radius:.8rem;box-shadow:0 1.2rem 3rem rgba(0,0,0,.3)}"
   + ".ww-join-popup::backdrop{background:rgba(0,0,0,.45)}.ww-join-close{position:absolute;top:.5rem;right:.6rem;font:inherit;font-size:1.6rem;line-height:1;"
   + "padding:.2rem .5rem;border:0;background:none;color:inherit;cursor:pointer}"
+  // A pop-up's decline link, and the tab that opens a closed pop-up again: small, in a bottom corner above the phone's
+  // own bar, in its own dark colours (white on #1f2937, 14:1) whatever the page's are. No movement: nothing to reduce.
+  + ".ww-join-form .ww-join-decline,.ww-join-form .ww-join-decline:hover,.ww-join-form .ww-join-decline:focus{justify-self:start;min-height:44px;margin:0;padding:.4em 0;"
+  + "border:0;background:none;color:inherit;font:inherit;font-size:.92em;text-decoration:underline;text-underline-offset:.2em;cursor:pointer}"
+  + ".ww-join-teaser{position:fixed;z-index:40;bottom:calc(env(safe-area-inset-bottom,0px) + .75rem);display:flex;align-items:stretch;box-sizing:border-box;"
+  + "max-width:calc(100vw - 1.5rem);margin:0;border-radius:.5rem;background:#1f2937;color:#fff;box-shadow:0 .3rem 1rem rgba(0,0,0,.3);font-size:.9rem;line-height:1.2}"
+  + ".ww-join-teaser[hidden]{display:none}.ww-join-teaser-away{visibility:hidden}"
+  + ".ww-join-teaser-right{right:calc(env(safe-area-inset-right,0px) + .75rem)}.ww-join-teaser-left{left:calc(env(safe-area-inset-left,0px) + .75rem)}"
+  + ".ww-join-teaser button,.ww-join-teaser button:hover,.ww-join-teaser button:focus{min-height:44px;margin:0;border:0;border-radius:.5rem;background:none;color:inherit;"
+  + "font:inherit;line-height:1.2;text-transform:none;letter-spacing:normal;box-shadow:none;cursor:pointer}"
+  + ".ww-join-teaser .ww-join-teaser-open{padding:0 .4rem 0 .9rem;font-weight:600;text-align:left;overflow-wrap:anywhere}"
+  + ".ww-join-teaser .ww-join-teaser-close{flex:0 0 auto;min-width:44px;padding:0;font-size:1.3rem}"
+  + ".ww-join-teaser button:focus-visible{outline:2px solid #fff;outline-offset:-4px}"
   + ".ww-join-confirm .code{display:inline-block;margin:.2rem 0 .6rem;padding:.6rem 1rem;border:2px dashed currentColor;border-radius:.5rem;"
   + "font-size:1.6rem;font-weight:700;letter-spacing:.06em}.ww-join-confirm form{margin:1rem 0}</style>";
 const script = () => `<script src="${SIGNUP_FORMS_SCRIPT_PATH}?v=${SIGNUP_FORMS_RENDER_VERSION}" defer data-ww-join-script></script>`;
 
 // One form. formCheck is the site's bot check for "join" (scripts/form-check-rewriter.js), drawn by its Worker; n keeps
 // the ids of several forms on one page apart.
-export function renderJoinForm(form, { n = 1, formCheck = "", look = "", language = "en", siteName = "" } = {}) {
+export function renderJoinForm(form, { n = 1, formCheck = "", look = "", language = "en", siteName = "", decline = "" } = {}) {
   const words = wordsFor(language), more = moreFor(language), id = `ww-join-${n}`;
   const check = String(formCheck || "").replace('<div class="cf-turnstile"', `<div id="${id}-check" class="cf-turnstile"`);
   const field = (name, label, type, autocomplete, most) => `<label class="ww-join-field" for="${id}-${name}"><span>${escape(label)}</span>`
@@ -124,6 +151,8 @@ export function renderJoinForm(form, { n = 1, formCheck = "", look = "", languag
     + (form.askPhone ? field("phone", more.phone, "tel", "tel", 60) : "")
     + `<label class="ww-join-hidden" aria-hidden="true">Website<input type="text" name="website" tabindex="-1" autocomplete="off"></label>`
     + `<button type="submit"${look ? ` class="${escape(look)}"` : ""}>${escape(form.button)}</button>`
+    // A pop-up's decline link: under the button, and it only closes the pop-up.
+    + (decline ? `<button type="button" class="ww-join-decline" data-ww-join-close>${escape(decline)}</button>` : "")
     + (form.joinsNews ? `<p class="ww-join-note">${escape(more.news(siteName))}</p>` : "")
     + check
     + `<p class="ww-join-status" role="status" aria-live="polite"></p></form>`;
@@ -134,11 +163,18 @@ export function renderJoinBlock(form, place, options = {}) {
   const n = options.n || 1, title = `ww-join-${n}-title`;
   const words = form.intro ? `<p class="ww-join-intro">${escape(form.intro)}</p>` : form.promise ? `<p class="ww-join-offer">${escape(form.promise)}</p>` : "";
   const heading = `<${place === "page" ? "h1" : "h2"} id="${title}">${escape(form.heading)}</${place === "page" ? "h1" : "h2"}>`;
-  const inner = heading + words + renderJoinForm(form, options);
   if (place === "popup") {
-    return `<dialog class="ww-join-popup" data-ww-join-popup="${form.id}" data-ww-delay="${form.popup?.delay ?? 5}" data-ww-again="${form.popup?.again ?? 30}" aria-labelledby="${title}">`
-      + `<button type="button" class="ww-join-close" data-ww-join-close aria-label="${escape(moreFor(options.language).close)}">×</button>${inner}</dialog>`;
+    const popup = form.popup || {}, close = escape(moreFor(options.language).close);
+    // The tab is a pair of real buttons beside the pop-up: one opens it again, one puts the tab away.
+    const teaser = popup.teaser ? `<div class="ww-join-teaser ww-join-teaser-${popup.teaser.side === "left" ? "left" : "right"}" data-ww-join-teaser="${form.id}" role="group"`
+      + ` aria-label="${escape(popup.teaser.text)}" hidden><button type="button" class="ww-join-teaser-open" data-ww-join-teaser-open aria-haspopup="dialog">${escape(popup.teaser.text)}</button>`
+      + `<button type="button" class="ww-join-teaser-close" data-ww-join-teaser-close aria-label="${close}: ${escape(popup.teaser.text)}">×</button></div>` : "";
+    return `<dialog class="ww-join-popup" data-ww-join-popup="${form.id}" data-ww-delay="${popup.delay ?? 5}" data-ww-again="${popup.again ?? 30}"`
+      + `${popup.trigger === "exit" ? ' data-ww-trigger="exit"' : ""} aria-labelledby="${title}">`
+      + `<button type="button" class="ww-join-close" data-ww-join-close aria-label="${close}">×</button>`
+      + `${heading}${words}${renderJoinForm(form, { ...options, decline: popup.decline || "" })}</dialog>${teaser}`;
   }
+  const inner = heading + words + renderJoinForm(form, options);
   return `<section class="ww-join${place === "page" ? " ww-join-page" : ""}" data-ww-join-drawn aria-labelledby="${title}"><div class="ww-join-inner">${inner}</div></section>`;
 }
 
@@ -313,25 +349,107 @@ export const SIGNUP_FORMS_RUNTIME_SOURCE = String.raw`(function () {
       });
     });
   }
+  var visit = {
+    get: function (key) { try { return window.sessionStorage.getItem(key); } catch (error) { return null; } },
+    set: function (key, value) { try { window.sessionStorage.setItem(key, value); } catch (error) { /* a private window */ } }
+  };
+  // Something else holds the page: another pop-up (an owner's flyer), the cart's drawer, any open dialog.
+  function busy(own) {
+    if (document.documentElement.classList.contains("ww-cart-drawer-open")) return true;
+    var open = document.querySelectorAll("dialog[open],[aria-modal='true']");
+    for (var i = 0; i < open.length; i += 1) if (open[i] !== own && open[i].getClientRects().length) return true;
+    return false;
+  }
+  // The site's own control that is fixed in place where a node is: a cart button, a cookie notice, a chat bubble.
+  function fixedControl(node, tab) {
+    for (var el = node; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      var position = window.getComputedStyle(el).position;
+      if (position !== "fixed" && position !== "sticky") continue;
+      // Something that fills the window is a background or a cover, not a control to keep clear of.
+      return el.contains(tab) || el.getBoundingClientRect().height > window.innerHeight * 0.6 ? null : el;
+    }
+    return null;
+  }
+  // The tab never covers one of those: it moves up above what sits where it would be, and where no place low on the
+  // screen is clear it stays out of sight until the next look (the page was resized, a widget arrived or left).
+  function settle(tab) {
+    if (tab.hidden) return;
+    tab.style.removeProperty("bottom");
+    tab.classList.remove("ww-join-teaser-away");
+    for (var turn = 0; turn < 4; turn += 1) {
+      var box = tab.getBoundingClientRect(), blocker = null;
+      // Looked for at fifteen places across the tab: a round button under one end of it is under no corner.
+      var across = [box.left + 2, box.left + box.width * 0.25, box.left + box.width / 2, box.left + box.width * 0.75, box.right - 2];
+      var down = [box.top + 2, box.top + box.height / 2, box.bottom - 2];
+      for (var i = 0; i < across.length * down.length && !blocker; i += 1) {
+        var under = document.elementsFromPoint(across[i % across.length], down[Math.floor(i / across.length)]);
+        for (var j = 0; j < under.length && !blocker; j += 1) if (!tab.contains(under[j])) blocker = fixedControl(under[j], tab);
+      }
+      if (!blocker) return;
+      var top = blocker.getBoundingClientRect().top;
+      if (top < window.innerHeight * 0.4) break;
+      tab.style.setProperty("bottom", Math.ceil(window.innerHeight - top + 8) + "px");
+    }
+    tab.classList.add("ww-join-teaser-away");
+  }
   function popup(dialog) {
     var id = dialog.getAttribute("data-ww-join-popup");
-    if (typeof dialog.showModal !== "function" || store.get("ww-join-" + id) === "joined") return;
-    var closed = Number(store.get("ww-join-closed-" + id) || 0);
-    var again = Number(dialog.getAttribute("data-ww-again") || 30);
-    if (closed && Date.now() - closed < again * 86400000) return;
+    if (typeof dialog.showModal !== "function") return;
+    var tab = document.querySelector("[data-ww-join-teaser='" + id + "']");
+    var joined = function () { return store.get("ww-join-" + id) === "joined"; };
+    if (joined()) { if (tab) tab.remove(); return; }
+    var again = Number(dialog.getAttribute("data-ww-again") || 30) * 86400000;
+    var within = function (key) { var at = Number(store.get(key) || 0); return Boolean(at) && Date.now() - at < again; };
+    var closedKey = "ww-join-closed-" + id, tabClosedKey = "ww-join-teaser-closed-" + id, seenKey = "ww-join-seen-" + id;
     var delay = Math.max(0, Math.min(60, Number(dialog.getAttribute("data-ww-delay") || 5)));
+    // The tab shows once the visitor has closed the pop-up (or was shown it this visit) and has not signed up, until
+    // they put the tab away too; then not for the same days as the pop-up.
+    function showTab() {
+      if (!tab) return;
+      if (joined()) { tab.remove(); tab = null; return; }
+      tab.hidden = !(!within(tabClosedKey) && (within(closedKey) || visit.get(seenKey) === "1"));
+      settle(tab);
+    }
+    // By itself the pop-up opens once a visit at most, and never over something else that is open.
+    function openAlone() {
+      if (dialog.open || joined() || within(closedKey) || visit.get(seenKey) === "1" || busy(dialog)) return false;
+      visit.set(seenKey, "1");
+      dialog.showModal();
+      return true;
+    }
     dialog.addEventListener("close", function () {
-      if (store.get("ww-join-" + id) !== "joined") store.set("ww-join-closed-" + id, String(Date.now()));
+      if (!joined()) store.set(closedKey, String(Date.now()));
+      showTab();
     });
-    var close = dialog.querySelector("[data-ww-join-close]");
-    if (close) close.addEventListener("click", function () { dialog.close(); });
+    Array.prototype.forEach.call(dialog.querySelectorAll("[data-ww-join-close]"), function (close) {
+      close.addEventListener("click", function () { dialog.close(); });
+    });
     // A press on the dimmed page around it closes it too.
     dialog.addEventListener("click", function (event) { if (event.target === dialog) dialog.close(); });
-    setTimeout(function () {
-      // Another pop-up (an owner's flyer) is open: not this time.
-      if (document.querySelector("dialog[open]")) return;
-      dialog.showModal();
-    }, delay * 1000);
+    if (tab) {
+      tab.querySelector("[data-ww-join-teaser-open]").addEventListener("click", function () {
+        if (!dialog.open && !busy(dialog)) dialog.showModal();
+      });
+      tab.querySelector("[data-ww-join-teaser-close]").addEventListener("click", function () {
+        store.set(tabClosedKey, String(Date.now()));
+        tab.hidden = true;
+      });
+      window.addEventListener("resize", function () { if (tab) settle(tab); });
+      // A cookie notice or a chat bubble often arrives after the page: look again once they have.
+      setTimeout(function () { if (tab) settle(tab); }, 1500);
+      setTimeout(function () { if (tab) settle(tab); }, 4000);
+      showTab();
+    }
+    // "exit": when the mouse leaves through the top of the window, on a device that has one. A phone has no such
+    // signal, so there the pop-up opens after its delay, as it does for "delay".
+    var mouse = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+    if (dialog.getAttribute("data-ww-trigger") === "exit" && mouse) {
+      document.documentElement.addEventListener("mouseleave", function (event) {
+        if (event.clientY <= 0 && !event.relatedTarget) openAlone();
+      });
+      return;
+    }
+    setTimeout(openAlone, delay * 1000);
   }
   function start() {
     Array.prototype.forEach.call(document.querySelectorAll("form[data-ww-join-form]"), bind);

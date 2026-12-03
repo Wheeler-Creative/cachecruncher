@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
       - name: Install dependencies
         run: if [[ -f package-lock.json ]]; then npm ci; else npm install --no-package-lock; fi
       - id: find
@@ -50,7 +50,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
       - name: Record the refusal
         env:
           REQUEST_ID: ${{ needs.find-request.outputs.request_id }}
@@ -84,7 +84,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
       - name: Install dependencies
         run: if [[ -f package-lock.json ]]; then npm ci; else npm install --no-package-lock; fi
       - name: Validate approved branch

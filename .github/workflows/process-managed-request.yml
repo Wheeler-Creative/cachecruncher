@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
       - name: Install dependencies
         run: if [[ -f package-lock.json ]]; then npm ci; else npm install --no-package-lock; fi
       - name: Validate managed-site credentials
@@ -71,7 +71,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
       - name: Install dependencies
         run: if [[ -f package-lock.json ]]; then npm ci; else npm install --no-package-lock; fi
       - name: Generate bounded edits
@@ -114,7 +114,7 @@ jobs:
       # Repairs land in the same commit as the edit, before anything is published.
       - name: Install accessibility engine and browser
         run: |
-          npm install --no-save --no-package-lock playwright@1.55.0 axe-core@4.10.2
+          npm install --no-save --no-package-lock playwright@1.62.1 axe-core@4.10.2
           npx playwright install --with-deps chromium
       - name: Repair accessibility defects in the edit
         env:
@@ -197,7 +197,7 @@ jobs:
           echo "url=$preview_url" >> "$GITHUB_OUTPUT"
       - name: Install visual verification browser
         run: |
-          npm install --no-save --no-package-lock playwright@1.55.0
+          npm install --no-save --no-package-lock playwright@1.62.1
           npx playwright install --with-deps chromium
       - name: Verify preview visually
         env:

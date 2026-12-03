@@ -110,3 +110,10 @@ html { -webkit-text-size-adjust: 100%; }
 
 .wwr-code { margin-top: 12vh; text-align: center; }
 .wwr-code input { text-align: center; letter-spacing: .18em; text-transform: uppercase; font-size: 20px !important; }
+
+/* "Website by Jaybird Digital", which the website's server adds at the end of the page when its owner keeps the credit
+   (src/site-content-worker.js addSiteCredit). This page's policy refuses the credit's own <style>, so it is styled here:
+   small, centred and quiet, in the envelope's ink. */
+.ww-credit-footer { width: min(100%, 640px); margin: -40px auto 0; padding: 0 16px 28px; }
+.ww-credit { margin: 0; text-align: center; font-family: var(--wwc-body, Georgia, serif); font-size: 13px; line-height: 1.5; opacity: .8; }
+.ww-credit a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 .25rem; color: inherit; text-decoration: underline; text-underline-offset: .2em; }

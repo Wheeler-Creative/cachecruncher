@@ -3,9 +3,18 @@
 // guests will see. Also read by the platform (src/invitations/invitation-rules.js) for the lists of designs, openings,
 // effects and fonts a card may name, so the three never disagree.
 //
-// A card is plain data ({design, opening, effect, font, colours, monogram, picture, words}); drawCard builds it out of
-// elements with text nodes only (the owner's words are never markup), and its colours go on as CSS custom properties
-// through the CSSOM, which a strict style-src allows. Nothing here runs on import: the server reads the lists only.
+// A card is plain data ({design, opening, effect, font, type, colours, monogram, picture, art, words}); drawCard builds
+// it out of elements with text nodes only (the owner's words are never markup), and its colours go on as CSS custom
+// properties through the CSSOM, which a strict style-src allows. Nothing here runs on import: the server reads the lists.
+//
+// Type: a design's own type is what every device already has (CARD_FONTS). A card may instead name Google Fonts
+// families for its heading, body and accent lines (type, chosen in the owner's studio from public/invitations/
+// card-fonts.js); their files come from the website's own address (/ww-rsvp-fonts/, served by its server from the
+// platform's copy), so a guest's browser never asks anyone else for them, and each falls back to the nearest
+// system type while it loads or where it lacks a letter.
+//
+// Art: a picture the designer made for the card itself (a frame of flowers, a painted background, a drawing of the
+// venue), apart from the owner's own photograph (picture).
 //
 // Movement: the opening (an envelope that opens, a wax seal that breaks, curtains that part, a card that unfolds, or a
 // rise) plays once; the effect (petals, gold leaves, confetti, sparkles, snow, hearts) falls over the card on a canvas in
@@ -46,6 +55,93 @@ export const CARD_FONTS = Object.freeze({
   sans: { label: "Clean", stack: '"Helvetica Neue", "Segoe UI", Roboto, Arial, sans-serif' }
 });
 export const CARD_WORD_LIMITS = Object.freeze({ kicker: 120, heading: 120, body: 1200, closing: 300, button: 40 });
+
+// ── A designed card ──────────────────────────────────────────────────────────────────────────────────────────────
+// The studio's designer draws a card of its own (owner, 2026-12-01: "the assistant can build any graphic it wants for the
+// card. We need to get away from stenciled items"): its own elements, SVG drawings and styles, as card.design = "custom"
+// with card.custom = { tree, css }. The platform cleans what the designer wrote (src/invitations/card-design.js) into
+// a tree of the elements and attributes below, and styles whose every selector sits under the card; this file checks
+// the tree again as it builds it, with createElement only. The guest's words are never part of the drawing: elements
+// marked data-slot are filled from the card's words in the guest's language (CARD_SLOTS), so translation, each
+// household's name and the events work as on any card, and a slot the drawing left out is added under it.
+// Pictures are the card's own list (card.images: the owner's photographs and the art made for it), named by number:
+// <img data-image="0">, or url("ww-image:0") in the styles.
+export const CARD_SLOTS = Object.freeze(["guest", "monogram", "kicker", "heading", "body", "events", "closing"]);
+export const CUSTOM_HTML = Object.freeze(["div", "span", "p", "h1", "h2", "h3", "h4", "small", "strong", "em", "b", "i", "br", "hr", "ul", "ol", "li",
+  "figure", "figcaption", "img", "section", "header", "footer", "svg"]);
+export const CUSTOM_SVG = Object.freeze(["svg", "g", "path", "circle", "ellipse", "rect", "line", "polyline", "polygon", "defs", "linearGradient",
+  "radialGradient", "stop", "clipPath", "mask", "pattern", "symbol", "use", "text", "tspan", "textPath", "filter", "feGaussianBlur", "feTurbulence",
+  "feDisplacementMap", "feColorMatrix", "feOffset", "feBlend", "feComposite", "feFlood", "feMerge", "feMergeNode", "feMorphology", "feDropShadow",
+  "feSpecularLighting", "fePointLight", "feDistantLight", "feComponentTransfer", "feFuncR", "feFuncG", "feFuncB", "feFuncA", "feConvolveMatrix",
+  "feDiffuseLighting", "feSpotLight", "feTile", "title", "desc"]);
+export const CUSTOM_HTML_ATTRIBUTES = Object.freeze(["class", "id", "data-slot", "data-image", "alt", "aria-hidden", "role"]);
+export const CUSTOM_SVG_ATTRIBUTES = Object.freeze(["class", "id", "data-slot", "aria-hidden", "role", "viewBox", "preserveAspectRatio", "d", "cx", "cy",
+  "r", "rx", "ry", "x", "y", "x1", "y1", "x2", "y2", "width", "height", "points", "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin",
+  "stroke-dasharray", "stroke-dashoffset", "stroke-opacity", "stroke-miterlimit", "fill-opacity", "fill-rule", "clip-rule", "opacity", "transform",
+  "offset", "stop-color", "stop-opacity", "gradientUnits", "gradientTransform", "spreadMethod", "fx", "fy", "fr", "clip-path", "clipPathUnits", "mask",
+  "maskUnits", "maskContentUnits", "filter", "filterUnits", "primitiveUnits", "patternUnits", "patternContentUnits", "patternTransform", "href",
+  "stdDeviation", "baseFrequency", "numOctaves", "seed", "stitchTiles", "type", "values", "in", "in2", "result", "scale", "xChannelSelector",
+  "yChannelSelector", "operator", "k1", "k2", "k3", "k4", "dx", "dy", "flood-color", "flood-opacity", "mode", "radius", "specularExponent",
+  "specularConstant", "surfaceScale", "lighting-color", "azimuth", "elevation", "z", "text-anchor", "dominant-baseline", "font-family", "font-size",
+  "font-weight", "font-style", "letter-spacing", "startOffset", "textLength", "lengthAdjust", "vector-effect", "paint-order", "pathLength",
+  "focusable", "color", "tableValues", "slope", "intercept", "amplitude", "exponent", "kernelMatrix", "order", "divisor", "bias", "targetX", "targetY",
+  "edgeMode", "preserveAlpha", "diffuseConstant", "kernelUnitLength", "pointsAtX", "pointsAtY", "pointsAtZ", "limitingConeAngle",
+  "color-interpolation-filters", "word-spacing", "font-variant", "visibility", "side", "method", "spacing", "rotate"]);
+const SVG_NS = "http://www.w3.org/2000/svg";
+// What an attribute may hold: plain values only. A reference may point only inside the card (#id, url(#id)).
+export function safeAttribute(name, value) {
+  const text = String(value ?? "");
+  if (text.length > 60000 || /[<>`]|javascript:|data:|expression\s*\(|@import/i.test(text)) return false;
+  if (name === "href") return /^#[A-Za-z][\w-]{0,60}$/.test(text);
+  if (/url\s*\(/i.test(text)) return /^(?:[^u]|u(?!rl\s*\())*url\(\s*#[A-Za-z][\w-]{0,60}\s*\)[^()]*$/i.test(text);
+  if (name === "data-slot") return CARD_SLOTS.includes(text);
+  if (name === "data-image") return /^\d{1,2}$/.test(text);
+  if (name === "class") return /^[A-Za-z0-9_\- ]{0,400}$/.test(text);
+  if (name === "id") return /^[A-Za-z][\w-]{0,60}$/.test(text);
+  if (name === "aria-hidden") return text === "true";
+  if (name === "role") return ["img", "presentation", "none", "group"].includes(text);
+  return true;
+}
+
+// Type from Google Fonts: what each kind falls back to, and the two files a face comes in (Google's own split: the
+// Latin letters, and the extra Latin letters Turkish and others need), so a page loads only what its words use.
+const KIND_STACKS = Object.freeze({
+  serif: CARD_FONTS.serif.stack, "sans-serif": CARD_FONTS.sans.stack, display: CARD_FONTS.sans.stack, handwriting: CARD_FONTS.script.stack,
+  monospace: 'ui-monospace, Menlo, Consolas, monospace'
+});
+export const FONT_RANGES = Object.freeze({
+  latin: "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD",
+  "latin-ext": "U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF"
+});
+const typeSlug = (family) => String(family || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+const quoted = (family) => `"${String(family).replace(/["\\]/g, "")}"`;
+const fontFace = (value) => (value && typeof value === "object" && /^[A-Za-z0-9 ]{1,60}$/.test(String(value.family || "")) && /^[1-9]00$/.test(String(value.weight || "")) ? value : null);
+const typeRole = (card, role) => fontFace(card?.type?.[role]);
+// The font files a card's type needs: [{ family, weight, url, range }], each at base + "<family>/<weight>-<subset>.woff2".
+// A designed card names its faces in card.fonts (its styles use them by name); a template card in card.type.
+export function cardFontFaces(card = {}, base = "/ww-rsvp-fonts/") {
+  const faces = [], seen = new Set();
+  const wanted = isCustom(card) ? (Array.isArray(card.fonts) ? card.fonts.slice(0, 8).map(fontFace) : []) : ["heading", "body", "accent"].map((role) => typeRole(card, role));
+  for (const type of wanted) {
+    if (!type || seen.has(`${type.family}|${type.weight}`)) continue;
+    seen.add(`${type.family}|${type.weight}`);
+    for (const subset of type.ext ? ["latin", "latin-ext"] : ["latin"]) {
+      faces.push({ family: type.family, weight: Number(type.weight), url: `${base}${typeSlug(type.family)}/${type.weight}-${subset}.woff2`, range: FONT_RANGES[subset] });
+    }
+  }
+  return faces;
+}
+// Adds the card's faces to the page once each; the browser fetches a file only when a letter on the page needs it.
+const added = new Set();
+export function loadCardFonts(card, base) {
+  if (typeof FontFace !== "function" || !globalThis.document?.fonts) return;
+  for (const face of cardFontFaces(card, base)) {
+    if (added.has(face.url)) continue;
+    added.add(face.url);
+    try { document.fonts.add(new FontFace(face.family, `url(${face.url}) format("woff2")`, { weight: String(face.weight), unicodeRange: face.range, display: "swap" })); }
+    catch { /* A face the browser will not take falls back to the system type. */ }
+  }
+}
 // A card with nothing chosen yet: the classic design, the envelope, no effect.
 export const CARD_DEFAULTS = Object.freeze({ design: "classic", opening: "envelope", effect: "none" });
 
@@ -75,8 +171,14 @@ export function cardLook(card = {}) {
   const pick = (key) => (/^#[0-9a-f]{6}$/i.test(String(colours[key] || "")) ? String(colours[key]).toLowerCase() : design[key]);
   const font = CARD_FONTS[card.font] || CARD_FONTS[design.font] || CARD_FONTS.serif;
   const paper = pick("paper"), ink = readableOn(pick("ink"), paper), accent = pick("accent"), envelope = pick("envelope");
-  return { paper, ink, accent, envelope, accentText: readableOn(accent, paper), envelopeInk: readableOn(ink, envelope), headingFont: font.stack,
-    bodyFont: (CARD_FONTS[design.font === "deco" ? "deco" : "serif"] || CARD_FONTS.serif).stack };
+  // A Google family first, then the system type of its kind; without one, the design's own.
+  const stack = (role, fallback) => { const type = typeRole(card, role); return type ? `${quoted(type.family)}, ${KIND_STACKS[type.kind] || fallback}` : fallback; };
+  const headingFont = stack("heading", font.stack), bodyFont = stack("body", (CARD_FONTS[design.font === "deco" ? "deco" : "serif"] || CARD_FONTS.serif).stack);
+  const scale = (role) => { const value = Number(typeRole(card, role)?.scale); return Number.isFinite(value) && value >= 0.7 && value <= 1.5 ? value : 1; };
+  return { paper, ink, accent, envelope, accentText: readableOn(accent, paper), envelopeInk: readableOn(ink, envelope), headingFont, bodyFont,
+    accentFont: typeRole(card, "accent") ? stack("accent", headingFont) : headingFont,
+    headingWeight: typeRole(card, "heading")?.weight || 400, bodyWeight: typeRole(card, "body")?.weight || 400, accentWeight: typeRole(card, "accent")?.weight || 400,
+    headingScale: scale("heading"), accentScale: scale("accent") };
 }
 
 // An event's day and time in words, in the guest's language: "Saturday, June 12, 2027, 5:30 PM – 11:00 PM". The day and
@@ -118,7 +220,171 @@ function paragraphs(text) {
   });
 }
 
+function eventList(events) {
+  return Array.isArray(events) && events.length ? el("ul", "wwc-events", events.map((event) => el("li", "wwc-event",
+    el("span", "wwc-event-name", event.name || ""), event.when ? el("span", "wwc-event-when", event.when) : null,
+    event.place ? el("span", "wwc-event-place", event.place) : null))) : null;
+}
+
 export const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+export const CUSTOM_MOTION_MS = 6000;
+export const isCustom = (card = {}) => card.design === "custom" && Array.isArray(card.custom?.tree) && card.custom.tree.length > 0;
+
+// A designed card's elements, built from its tree: only the elements and attributes allowed above, ids made the card's
+// own (several cards share the studio's page), pictures from the card's list, and its slots filled with the words.
+// Its styles are scoped to this drawing (styleCustom) and go on through the CSSOM, which a strict style-src allows.
+let drawings = 0;
+function drawCustom(host, card, words, options) {
+  const scope = `wwx${++drawings}`;
+  const images = Array.isArray(card.images) ? card.images : [];
+  const root = el("div", `wwc-custom ${scope}`);
+  const filled = new Set();
+  const ref = (value) => String(value).replace(/#([A-Za-z][\w-]{0,60})/g, `#${scope}-$1`);
+  const fill = (node, slot) => {
+    filled.add(slot);
+    const text = { guest: options.guestName, monogram: card.monogram, kicker: words.kicker, heading: words.heading, closing: words.closing }[slot];
+    if (slot === "body") node.replaceChildren(...paragraphs(words.body));
+    else if (slot === "events") { const list = eventList(options.events); node.replaceChildren(...(list ? [list] : [])); }
+    else { const value = String(text || "").trim(); node.replaceChildren(...(value ? [value] : [])); }
+    // No words, no slot: hidden on the card (an empty text node is not words), and never measured as hidden words.
+    if (!node.textContent.trim()) node.classList.add("wwc-empty");
+  };
+  const build = (item, svg) => {
+    if (typeof item === "string") return document.createTextNode(item);
+    if (!Array.isArray(item) || typeof item[0] !== "string") return null;
+    const [tag, attributes = {}, ...children] = item;
+    const inSvg = svg || tag === "svg";
+    if (!(inSvg ? CUSTOM_SVG : CUSTOM_HTML).includes(tag)) return null;
+    const node = inSvg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
+    const allowed = inSvg ? CUSTOM_SVG_ATTRIBUTES : CUSTOM_HTML_ATTRIBUTES;
+    for (const [name, value] of Object.entries(attributes && typeof attributes === "object" ? attributes : {})) {
+      if (!allowed.includes(name) || !safeAttribute(name, value)) continue;
+      if (name === "data-image") {
+        const picture = images[Number(value)];
+        if (tag !== "img" || !/^https:\/\//.test(String(picture?.src || ""))) continue;
+        node.src = picture.src;
+        if (!("alt" in attributes)) node.alt = String(picture.alt || "");
+      }
+      node.setAttribute(name, name === "id" ? `${scope}-${value}` : name === "href" || /url\s*\(/i.test(String(value)) ? ref(value) : String(value));
+    }
+    if (tag === "img") { if (!node.getAttribute("src")) return null; node.decoding = "async"; if (!node.hasAttribute("alt")) node.alt = ""; }
+    for (const child of children) { const built = build(child, inSvg); if (built) node.append(built); }
+    // Paragraphs and the events list are page text: an SVG drawing can hold only the one-line slots.
+    const slot = attributes?.["data-slot"];
+    if (!options.sample && CARD_SLOTS.includes(slot) && !filled.has(slot) && !(inSvg && (slot === "body" || slot === "events"))) fill(node, slot);
+    return node;
+  };
+  for (const item of card.custom.tree) { const built = build(item, false); if (built) root.append(built); }
+  // Words the drawing has no place for are not lost: they follow it, plainly. (A sample has only its own words.)
+  const missing = el("div", "wwc-custom-more");
+  for (const slot of options.sample ? [] : ["kicker", "heading", "body", "events", "closing"]) {
+    if (filled.has(slot)) continue;
+    const node = el(slot === "heading" ? "h1" : "div", `wwc-${slot}`);
+    fill(node, slot);
+    if (!node.classList.contains("wwc-empty")) missing.append(node);
+  }
+  if (missing.childNodes.length) root.append(missing);
+  styleCustom(host, card.custom.css, scope, images);
+  return root;
+}
+
+// The drawing's styles, made its own: the platform wrote every selector under .__card__ and every animation name as
+// __card__-name, which become this drawing's scope; url("ww-image:N") becomes the picture's address, and url(#id) the
+// drawing's own id. Kept on the host so drawing it again replaces them, and dropped once the host has left the page
+// (the owner's studio draws many previews and thumbnails, and throws each away when it draws the next).
+const sheets = new Map();
+function unstyle(host) {
+  const old = sheets.get(host);
+  if (!old) return;
+  sheets.delete(host);
+  if (old.sheet) document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== old.sheet);
+  for (const rule of old.rules || []) { const index = [...rule.parent.cssRules].indexOf(rule.rule); if (index >= 0) rule.parent.deleteRule(index); }
+}
+function sweepStyles() {
+  for (const [host, old] of sheets) if (old.shown && !host.isConnected) unstyle(host);
+}
+function styleCustom(host, css, scope, images) {
+  sweepStyles();
+  const rules = (Array.isArray(css) ? css : []).map((rule) => String(rule)
+    .replaceAll(".__card__", `.${scope}`).replaceAll("__card__-", `${scope}-`)
+    .replace(/url\(\s*["']?ww-image:(\d{1,2})["']?\s*\)/g, (all, index) => (/^https:\/\/[^"\\\s)]+$/.test(String(images[Number(index)]?.src || "")) ? `url("${images[Number(index)].src}")` : "none"))
+    .replace(/url\(\s*#([A-Za-z][\w-]{0,60})\s*\)/g, `url(#${scope}-$1)`));
+  if (!rules.length) return;
+  try {
+    const sheet = new CSSStyleSheet();
+    for (const rule of rules) { try { sheet.insertRule(rule, sheet.cssRules.length); } catch { /* one rule a browser cannot read is left out */ } }
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    sheets.set(host, { sheet, shown: host.isConnected });
+  } catch {
+    // A browser without constructed stylesheets: the rules go into the card's own stylesheet, through the CSSOM.
+    const parent = [...document.styleSheets].find((sheet) => /ww-rsvp-card\.css/.test(sheet.href || ""));
+    if (!parent) return;
+    const added = [];
+    for (const rule of rules) { try { const index = parent.insertRule(rule, parent.cssRules.length); added.push({ parent, rule: parent.cssRules[index] }); } catch { /* left out */ } }
+    sheets.set(host, { rules: added, shown: host.isConnected });
+  }
+}
+
+// A small drawing the studio's designer made to show the owner one way it could go (their names lettered so, colours as
+// they would sit, a motif), drawn by a designed card's rules: its own words as it wrote them, no slots, no pictures, still.
+// -> the drawing's element, or null when there is nothing to draw.
+export function drawSample(host, sample = {}, options = {}) {
+  host.replaceChildren();
+  unstyle(host);
+  const card = { design: "custom", custom: { tree: sample?.tree, css: sample?.css }, fonts: Array.isArray(sample?.fonts) ? sample.fonts : [], images: [] };
+  if (!isCustom(card)) return null;
+  loadCardFonts(card, options.fontBase ?? "/ww-rsvp-fonts/");
+  const root = drawCustom(host, card, {}, { sample: true });
+  root.classList.add("wwc-sample");
+  host.append(root);
+  fitSample(host, root);
+  return root;
+}
+// Words of a sample that run past its edges (or touch them) are drawn smaller together, keeping their proportions, until
+// they fit, down to half size; measured once its faces have loaded and whenever its place changes size. On 2026-12-02 the designer lettered
+// "BUSE & STEVE" in widely spaced capitals larger than the strip could hold, and the owner would have seen "USE & STEV".
+export const SAMPLE_FIT_LEAST = 0.5;
+function textSpan(root) {
+  let left = Infinity, right = -Infinity;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.textContent.trim()) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    for (const rect of range.getClientRects()) if (rect.width) { left = Math.min(left, rect.left); right = Math.max(right, rect.right); }
+  }
+  return right > left ? { left, right } : null;
+}
+function fitSample(host, root) {
+  const view = host.ownerDocument?.defaultView, fonts = host.ownerDocument?.fonts;
+  if (typeof view?.ResizeObserver !== "function") return;
+  const lettered = [...root.querySelectorAll("*")].filter((node) => [...node.childNodes].some((child) => child.nodeType === 3 && child.textContent.trim()));
+  let seen = false;
+  const fit = () => {
+    if (!root.isConnected) { if (seen) stop(); return; }
+    seen = true;
+    const box = root.getBoundingClientRect(), unit = host.clientWidth / 100;
+    if (!box.width || !unit) return;
+    for (const node of lettered) node.style.removeProperty("font-size");
+    const sizes = lettered.map((node) => parseFloat(view.getComputedStyle(node).fontSize) || 0);
+    let scale = 1;
+    for (let tries = 0; tries < 3; tries += 1) {
+      const text = textSpan(root);
+      const margin = box.width * 0.03;
+      if (!text || (text.left >= box.left + margin - 1 && text.right <= box.right - margin + 1)) break;
+      const next = Math.max(SAMPLE_FIT_LEAST, scale * Math.min(0.97, (box.width * 0.92) / (text.right - text.left)));
+      if (next >= scale) break;
+      scale = next;
+      lettered.forEach((node, index) => { if (sizes[index]) node.style.setProperty("font-size", `${((sizes[index] * scale) / unit).toFixed(2)}cqi`); });
+    }
+  };
+  const observer = new view.ResizeObserver(() => fit());
+  const loaded = () => fit();
+  const stop = () => { observer.disconnect(); fonts?.removeEventListener?.("loadingdone", loaded); };
+  observer.observe(host);
+  fonts?.addEventListener?.("loadingdone", loaded);
+  fonts?.ready?.then(loaded, () => {});
+}
 
 // Whether the card waits closed for the guest to open it (an envelope, a seal, curtains) or plays as soon as it shows.
 export const opensOnPress = (card = {}) => ["envelope", "seal", "curtain"].includes(CARD_OPENINGS[card.opening] ? card.opening : CARD_DEFAULTS.opening);
@@ -137,34 +403,41 @@ export function drawCard(host, card = {}, options = {}) {
   const effect = CARD_EFFECTS[card.effect] ? card.effect : "none";
   const still = options.still === true || reducedMotion();
   host.replaceChildren();
-  const stage = el("div", `wwc-stage wwc-design-${CARD_DESIGNS[card.design] ? card.design : "classic"} wwc-open-${opening}${options.page ? " is-page" : ""}`);
+  unstyle(host);
+  const monogram = String(card.monogram || "").trim();
+  const custom = isCustom(card);
+  const roles = ["heading", "body", "accent"].filter((role) => typeRole(card, role));
+  const stage = el("div", ["wwc-stage", custom ? "wwc-design-custom" : `wwc-design-${CARD_DESIGNS[card.design] ? card.design : "classic"}`, `wwc-open-${opening}`,
+    options.page ? "is-page" : "", ...(custom ? [] : roles.map((role) => `has-type-${role}`))].filter(Boolean).join(" "));
   for (const [name, value] of Object.entries({ "--wwc-paper": look.paper, "--wwc-ink": look.ink, "--wwc-accent": look.accent, "--wwc-accent-text": look.accentText,
-    "--wwc-envelope": look.envelope, "--wwc-envelope-ink": look.envelopeInk, "--wwc-heading": look.headingFont, "--wwc-body": look.bodyFont })) stage.style.setProperty(name, value);
+    "--wwc-envelope": look.envelope, "--wwc-envelope-ink": look.envelopeInk, "--wwc-heading": look.headingFont, "--wwc-body": look.bodyFont,
+    "--wwc-accent-font": look.accentFont, "--wwc-heading-weight": String(look.headingWeight), "--wwc-body-weight": String(look.bodyWeight),
+    "--wwc-accent-weight": String(look.accentWeight), "--wwc-heading-scale": String(look.headingScale), "--wwc-accent-scale": String(look.accentScale) })) stage.style.setProperty(name, value);
+  loadCardFonts(card, options.fontBase ?? "/ww-rsvp-fonts/");
 
   const canvas = el("canvas", "wwc-effect");
   canvas.setAttribute("aria-hidden", "true");
-  const monogram = String(card.monogram || "").trim();
-  const picture = card.picture && /^https:\/\//.test(String(card.picture.src || "")) ? card.picture : null;
-  const face = el("article", "wwc-card");
+  const face = el("article", custom ? "wwc-card is-custom" : "wwc-card");
   face.setAttribute("aria-label", words.heading || "Invitation");
-  if (picture && picture.place === "behind") {
-    const back = el("img", "wwc-backdrop"); back.src = picture.src; back.alt = ""; back.decoding = "async";
-    face.append(back);
+  if (custom) face.append(drawCustom(host, card, words, options));
+  else {
+    const picture = card.picture && /^https:\/\//.test(String(card.picture.src || "")) ? card.picture : null;
+    if (picture && picture.place === "behind") {
+      const back = el("img", "wwc-backdrop"); back.src = picture.src; back.alt = ""; back.decoding = "async";
+      face.append(back);
+    }
+    face.append(el("div", "wwc-inner",
+      monogram ? el("p", "wwc-monogram", monogram) : null,
+      picture && picture.place !== "behind" ? (() => { const img = el("img", "wwc-picture"); img.src = picture.src; img.alt = String(picture.alt || ""); img.decoding = "async"; return img; })() : null,
+      options.guestName ? el("p", "wwc-to", options.guestName) : null,
+      words.kicker ? el("p", "wwc-kicker", words.kicker) : null,
+      words.heading ? el("h1", "wwc-heading", words.heading) : null,
+      el("div", "wwc-ornament"),
+      ...paragraphs(words.body),
+      eventList(options.events),
+      words.closing ? el("p", "wwc-closing", words.closing) : null
+    ));
   }
-  const inner = el("div", "wwc-inner",
-    monogram ? el("p", "wwc-monogram", monogram) : null,
-    picture && picture.place !== "behind" ? (() => { const img = el("img", "wwc-picture"); img.src = picture.src; img.alt = String(picture.alt || ""); img.decoding = "async"; return img; })() : null,
-    options.guestName ? el("p", "wwc-to", options.guestName) : null,
-    words.kicker ? el("p", "wwc-kicker", words.kicker) : null,
-    words.heading ? el("h1", "wwc-heading", words.heading) : null,
-    el("div", "wwc-ornament"),
-    ...paragraphs(words.body),
-    Array.isArray(options.events) && options.events.length ? el("ul", "wwc-events", options.events.map((event) => el("li", "wwc-event",
-      el("span", "wwc-event-name", event.name || ""), event.when ? el("span", "wwc-event-when", event.when) : null,
-      event.place ? el("span", "wwc-event-place", event.place) : null))) : null,
-    words.closing ? el("p", "wwc-closing", words.closing) : null
-  );
-  face.append(inner);
 
   // The closed card: what covers it until it opens. Each sits in the same grid cell as the card (public/ww-rsvp-card.css).
   const wrap = el("div", "wwc-wrap");
@@ -183,12 +456,16 @@ export function drawCard(host, card = {}, options = {}) {
   if (cover) { cover.setAttribute("aria-hidden", "true"); wrap.append(cover); }
   stage.append(canvas, wrap);
   host.append(stage);
+  if (!custom) fitHeading(face.querySelector(".wwc-heading"));
 
-  let drift = null, timer = 0, opened = false;
+  let drift = null, timer = 0, settle = 0, opened = false;
   const finish = () => {
     if (opened) return;
     opened = true;
     stage.classList.add("is-open");
+    // A designed card's own motion plays once it is open, and stops six seconds later (WCAG 2.2.2: nothing keeps
+    // moving beside the guest's reply without a way to stop it).
+    if (custom) settle = setTimeout(() => stage.classList.add("is-settled"), CUSTOM_MOTION_MS);
     options.onOpened?.();
   };
   const open = () => {
@@ -200,10 +477,46 @@ export function drawCard(host, card = {}, options = {}) {
   };
   if (still) { stage.classList.add("is-still", "is-playing"); finish(); }
   cover?.addEventListener("click", open);
-  const stop = () => { clearTimeout(timer); drift?.stop(); };
-  // Playing again from the start, for the designer's Play button.
-  const play = () => { stop(); opened = false; stage.classList.remove("is-playing", "is-open", "is-still"); void stage.offsetWidth; open(); };
+  const stop = () => { clearTimeout(timer); clearTimeout(settle); drift?.stop(); };
+  // Playing again from the start, for the designer's Play button; a designed card is drawn again, so its own motion
+  // starts over too.
+  const play = () => {
+    stop(); opened = false; stage.classList.remove("is-playing", "is-open", "is-still", "is-settled");
+    if (custom) face.replaceChildren(drawCustom(host, card, words, options));
+    void stage.offsetWidth; open();
+  };
   return { stage, open, play, stop, opensOnPress: !still && Boolean(cover) };
+}
+
+// A heading word too long for the card's width (a long name, a capitals design, a wide face) is drawn smaller until it
+// fits, down to half its size; past that it breaks (public/ww-rsvp-card.css). Measured again whenever the card's width
+// changes and once its fonts have loaded, since either moves where the words end. Owner, 2026-12-02: "Engageme / nt Party".
+export const HEADING_FIT_LEAST = 0.5;
+function fitHeading(heading) {
+  const view = heading?.ownerDocument?.defaultView, fonts = heading?.ownerDocument?.fonts;
+  if (!heading || typeof view?.ResizeObserver !== "function") return;
+  let width = 0, seen = false;
+  const fit = (again = false) => {
+    if (!heading.isConnected) { if (seen) stop(); return; }
+    seen = true;
+    const room = heading.clientWidth;
+    if (!room || (room === width && !again)) return;
+    width = room;
+    heading.classList.add("is-fitting");
+    heading.style.removeProperty("--wwc-heading-fit");
+    let size = 1;
+    for (let tries = 0; tries < 4 && size > HEADING_FIT_LEAST && heading.scrollWidth > heading.clientWidth + 1; tries += 1) {
+      size = Math.max(HEADING_FIT_LEAST, size * (heading.clientWidth / heading.scrollWidth) * 0.98);
+      heading.style.setProperty("--wwc-heading-fit", size.toFixed(3));
+    }
+    heading.classList.remove("is-fitting");
+  };
+  const observer = new view.ResizeObserver(() => fit());
+  const loaded = () => fit(true);
+  const stop = () => { observer.disconnect(); fonts?.removeEventListener?.("loadingdone", loaded); };
+  observer.observe(heading);
+  fonts?.addEventListener?.("loadingdone", loaded);
+  fonts?.ready?.then(loaded, () => {});
 }
 
 // The moving effect: shapes falling and turning over the card, as one burst gone within five seconds of the press (motion

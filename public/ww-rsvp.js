@@ -130,6 +130,27 @@ async function call(action, extra = {}) {
   return body;
 }
 
+// A reply that doesn't get through (a phone between signals, a server a moment away) is sent once more after a pause.
+// The save carries the version the guest saw, so a first try that did arrive can't be written twice.
+async function saveReply(reply) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await call("save", { reply, version: view.guest.version || "" });
+    } catch (failure) {
+      const passing = !failure.status || [502, 503, 504].includes(failure.status);
+      if (attempt > 1 || !passing) throw failure;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+  }
+}
+// Whether a saved reply is the one sent: everyone's answer to every event, and the note.
+function sameAnswers(sent, saved) {
+  if (!saved) return false;
+  const people = Object.entries(sent.people || {});
+  return people.every(([id, person]) => Object.entries(person.events || {}).every(([event, answer]) => saved.people?.[id]?.events?.[event] === answer))
+    && String(sent.message || "").trim() === String(saved.message || "").trim();
+}
+
 function notice(words) {
   document.documentElement.lang = language;
   root.replaceChildren(el("div", { class: "wwr-notice" }, el("p", { role: "status" }, words)));
@@ -295,12 +316,19 @@ function form() {
     if (wrong) { error.textContent = wrong.message; document.getElementById(wrong.focus)?.focus(); return; }
     error.textContent = "";
     button.disabled = true; button.textContent = words.sending;
+    const reply = replyToSend();
     try {
-      const saved = await call("save", { reply: replyToSend(), version: view.guest.version || "" });
+      const saved = await saveReply(reply);
       view.guest.reply = saved.reply; view.guest.repliedAt = saved.repliedAt; view.guest.version = saved.version || "";
       editing = false;
       after(true);
     } catch (failure) {
+      // Told "changed" with these very answers: an earlier try arrived after all (ours, or the browser's own resend of
+      // a request whose connection dropped), and the reply is saved.
+      if (failure.status === 409 && failure.body?.state === "changed" && failure.body.view && sameAnswers(reply, failure.body.view.guest?.reply)) {
+        view = failure.body.view; editing = false; startDraft(); after(true);
+        return;
+      }
       if (failure.status === 409 && failure.body?.state === "changed" && failure.body.view) {
         view = failure.body.view; editing = false; startDraft(); after(false, words.changed);
         return;

@@ -92,8 +92,8 @@ const when = (event, language) => {
 
 const STYLE = `<style>.ww-dated{max-width:60rem;margin:0 auto;padding:clamp(1.5rem,4vw,3rem) 1rem}.ww-dated-list{list-style:none;margin:0;padding:0;display:grid;gap:1rem}
 .ww-dated-item{display:grid;grid-template-columns:minmax(6.5rem,auto) 1fr;gap:.25rem 1.25rem;align-items:start;padding:1rem 0;border-top:1px solid color-mix(in srgb,currentColor 18%,transparent)}
-.ww-dated-item:last-child{border-bottom:1px solid color-mix(in srgb,currentColor 18%,transparent)}.ww-dated-when{font-weight:600;line-height:1.3}.ww-dated-when small{display:block;font-weight:400;opacity:.8}
-.ww-dated-item h2{margin:0;font-size:1.15rem;line-height:1.3}.ww-dated-item p{margin:.35rem 0 0;opacity:.85}.ww-dated-where{font-size:.95rem}.ww-dated-map{margin-left:.6rem;white-space:nowrap}.ww-dated-empty{opacity:.85}
+.ww-dated-item:last-child{border-bottom:1px solid color-mix(in srgb,currentColor 18%,transparent)}.ww-dated-when{font-weight:600;line-height:1.3}.ww-dated-when small{display:block;font-weight:400}
+.ww-dated-item h2{margin:0;font-size:1.15rem;line-height:1.3}.ww-dated-item p{margin:.35rem 0 0}.ww-dated-where{font-size:.95rem}.ww-dated-map{margin-left:.6rem;white-space:nowrap}.ww-dated-empty{font-style:italic}
 .ww-dated-past{margin-top:2rem}.ww-dated-past summary{cursor:pointer;font-weight:600}.ww-dated-feed{margin-top:1.5rem;font-size:.95rem}
 .ww-dated-item p.ww-dated-tickets{margin-top:.65rem;opacity:1}.ww-dated-tickets a{display:inline-block;padding:.45rem .95rem;border:1px solid currentColor;border-radius:.4rem;font-weight:600;text-decoration:none}
 .ww-dated-tickets a:hover,.ww-dated-tickets a:focus-visible{text-decoration:underline}

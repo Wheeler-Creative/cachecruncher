@@ -393,7 +393,7 @@ export const POPUP_STYLES = `.ww-popup{--ww-popup-bg:#fff;--ww-popup-ink:#1d232b
 .ww-popup-button--primary{background:var(--ww-popup-button-bg,var(--ww-popup-accent));color:var(--ww-popup-button-ink,var(--ww-popup-accent-ink))}
 .ww-popup-button--secondary{border-width:max(var(--ww-popup-button-border-width,2px),2px);border-color:currentColor;background:transparent;color:var(--ww-popup-ink)}
 .ww-popup-button:hover{filter:brightness(1.08)}
-.ww-popup-fineprint{margin:0;font-size:.8rem;line-height:1.45;opacity:.85}
+.ww-popup-fineprint{margin:0;font-size:.8rem;line-height:1.45}
 .ww-popup-dismiss{justify-self:center;min-height:44px;padding:0 14px;border:0;background:none;color:inherit;font:inherit;font-size:.92rem;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 .ww-popup-close{position:absolute;top:10px;right:10px;z-index:2;display:grid;place-items:center;width:42px;height:42px;padding:0;border:0;border-radius:50%;background:rgba(10,14,20,.72);color:#fff;cursor:pointer}
 .ww-popup-close svg{display:block}

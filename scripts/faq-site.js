@@ -55,7 +55,7 @@ const WORDS = {
 };
 const STYLE = "<style>.ww-faq-page{max-width:48rem;margin:0 auto;padding:clamp(1.5rem,4vw,3rem) 1rem}.ww-faq-page .ww-collection-head{margin-bottom:1.5rem}"
   + ".ww-faq-list{display:grid;gap:.5rem;margin:0 0 2rem}.ww-faq-page .ww-faq-item{border-top:1px solid rgba(0,0,0,.12);padding:.75rem 0}"
-  + ".ww-faq-page .ww-faq-item summary{cursor:pointer;font-weight:600}.ww-faq-empty{opacity:.8}</style>";
+  + ".ww-faq-page .ww-faq-item summary{cursor:pointer;font-weight:600}.ww-faq-empty{font-style:italic}</style>";
 
 // The page's body: every published list under the owner's heading, each question drawn the way its list draws it.
 export function renderFaqFragment(index, { language = "en" } = {}) {

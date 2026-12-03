@@ -20,6 +20,16 @@ const require = createRequire(import.meta.url);
 // an A failure is also an AA failure.
 export const WCAG_21_AA_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
 
+// WCAG 2.2 AA adds target size (2.5.8: a control is at least 24 by 24 CSS pixels, or has that much room). The live
+// accessibility check judges it (scripts/build/build-handler-accessibility.mjs); a preview's QA does not yet, so no
+// owner's change is held to a rule their website was never checked against before it has been checked live.
+export const WCAG_22_AA_TAGS = [...WCAG_21_AA_TAGS, "wcag22aa"];
+
+// Rules axe-core added under these tags between 4.10.2 and 4.14.1 (docs/sites/accessibility-engine.md). A preview's
+// QA leaves them out for now, for the same reason; the live check runs them, and its repairs clear what they find.
+// Remove a rule from this list once the fleet's live checks pass it.
+export const PREVIEW_DEFERRED_RULES = ["aria-tab-name", "label-content-name-mismatch"];
+
 // WCAG conformance is pass/fail per success criterion; axe impact is useful for
 // triage, but it is not permission to ship a known failure. Every violation
 // returned by the WCAG A/AA rules blocks publication, including moderate/minor.
@@ -38,25 +48,36 @@ export function axeScriptPath() {
 // @axe-core/playwright so the same code works in both scripts.
 // scriptPath is injectable so this can be unit-tested without axe-core on disk;
 // resolution stays lazy so merely importing this module never requires it.
-export async function scanPage(page, { tags = WCAG_21_AA_TAGS, scriptPath } = {}) {
+// deferRules: rule ids left out of this scan (PREVIEW_DEFERRED_RULES unless said otherwise). Only the ones this
+// axe-core knows are named to it: an older axe-core (a website repository's own gate) refuses a rule it has not heard of.
+export async function scanPage(page, { tags = WCAG_21_AA_TAGS, scriptPath, deferRules = PREVIEW_DEFERRED_RULES } = {}) {
   await page.addScriptTag({ path: scriptPath || axeScriptPath() });
   return page.evaluate(
-    async (runTags) => {
+    async ([runTags, deferred]) => {
       // Contrast is judged at rest: a card still fading in measures a blend that no rule can be repaired against.
       for (const animation of document.getAnimations?.() || []) {
         try { if (Number.isFinite(animation.effect?.getComputedTiming?.().endTime)) animation.finish(); } catch { /* keeps running */ }
       }
+      const known = new Set((window.axe.getRules?.() || []).map((rule) => rule.ruleId));
+      const off = Object.fromEntries((deferred || []).filter((id) => known.has(id)).map((id) => [id, { enabled: false }]));
       const result = await window.axe.run(document, {
         runOnly: { type: "tag", values: runTags },
+        ...(Object.keys(off).length ? { rules: off } : {}),
         resultTypes: ["violations"]
       });
+      // An ancestor a rule can be anchored to: one with a block name or an id that says something. An element with an
+      // empty id attribute (id="") is not one: anchored to it, a rule began "# " and no browser reads that. Inn on the
+      // Riverwalk, staging, Dec 2 2026: fourteen of a repair's colour rules were written that way, published, and
+      // changed nothing.
+      const IDENTIFIED = "[id]:not([id='']),[data-ww-block]";
       // axe's shortest unique selector can be a bare element or one class; anchor it to the nearest identified ancestor.
       const scoped = (target) => {
         if (/#/.test(target) || (/[.[]/.test(target) && /[\s>+~]/.test(target))) return "";
         try {
-          const anchor = document.querySelector(target)?.parentElement?.closest("[id],[data-ww-block]");
+          const anchor = document.querySelector(target)?.parentElement?.closest(IDENTIFIED);
           if (!anchor) return "";
           const block = anchor.getAttribute("data-ww-block");
+          if (!block && !anchor.id.trim()) return "";
           return `${block ? `[data-ww-block="${CSS.escape(block)}"]` : `#${CSS.escape(anchor.id)}`} ${target}`;
         } catch {
           return "";
@@ -123,9 +144,10 @@ export async function scanPage(page, { tags = WCAG_21_AA_TAGS, scriptPath } = {}
           const holder = colourHolder(target);
           const generated = holder && [...holder.classList].find((name) => GENERATED.test(name));
           if (!generated) return { selector: "", shared: false };
-          const anchor = holder.closest("[id],[data-ww-block]");
+          const anchor = holder.closest(IDENTIFIED);
           if (!anchor) return { selector: "", shared: true };
           const block = anchor.getAttribute("data-ww-block");
+          if (!block && !anchor.id.trim()) return { selector: "", shared: true };
           const place = block ? `[data-ww-block="${CSS.escape(block)}"]` : `#${CSS.escape(anchor.id)}`;
           const selector = `${place}${anchor === holder ? "" : " "}.${generated}`;
           if (!recoloursOnlyFailing(selector, anchor)) return { selector: "", shared: true };
@@ -333,7 +355,7 @@ export async function scanPage(page, { tags = WCAG_21_AA_TAGS, scriptPath } = {}
         })()
       };
     },
-    tags
+    [tags, deferRules]
   );
 }
 

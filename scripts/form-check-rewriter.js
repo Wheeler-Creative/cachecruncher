@@ -115,11 +115,55 @@ const RECAPTCHA_LOADER = String.raw`(function () {
   window.wwFormCheck = { provider: "recaptcha", kind: config.kind, load: load, token: token };
   // Google's notice must be readable wherever the form sits, so it wears the form's own label colour rather than
   // inheriting the section's (berkagar.com's signup card set white text on a white card, and 8px type).
+  //
+  // AND IT READS AT 4.5:1 BY ITSELF (Banner's Cave, found 2026-12-02). The notice used to be dimmed to 85%, so a label
+  // that just passed (#b3b3b3 on #434343, 4.7:1) gave a notice that failed (3.87:1). Seven accessibility repairs of that
+  // website's previews recoloured the page's own body text to make it pass; the notice followed at 85% and never did.
+  // What the platform draws is the platform's to make readable: the label's colour is kept where it reads, and moved
+  // toward white or black, only as far as it takes, where it does not. Behind a picture or a gradient nothing can be
+  // measured, and the label's colour stands.
+  function channels(value) {
+    var text = String(value || "");
+    if (text.indexOf("rgb") !== 0) return null;
+    var parts = text.match(/[\d.]+/g) || [];
+    if (parts.length < 3) return null;
+    return [Number(parts[0]), Number(parts[1]), Number(parts[2]), parts.length > 3 ? Number(parts[3]) : 1];
+  }
+  function light(colour) {
+    function part(v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+    return 0.2126 * part(colour[0]) + 0.7152 * part(colour[1]) + 0.0722 * part(colour[2]);
+  }
+  function contrast(a, b) { var x = light(a), y = light(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
+  function backdrop(node) {
+    for (var el = node; el && el.nodeType === 1; el = el.parentElement) {
+      var style = getComputedStyle(el);
+      if (style.backgroundImage && style.backgroundImage !== "none") return null;
+      var colour = channels(style.backgroundColor);
+      if (colour && colour[3] >= 0.99) return colour;
+      if (colour && colour[3] > 0.01) return null;
+    }
+    return [255, 255, 255, 1];
+  }
+  function readableOn(colour, behind) {
+    var need = 4.6;
+    if (contrast(colour, behind) >= need) return null;
+    var white = [255, 255, 255], black = [0, 0, 0];
+    var toward = contrast(white, behind) >= contrast(black, behind) ? white : black;
+    for (var step = 1; step <= 20; step += 1) {
+      var mixed = [0, 1, 2].map(function (i) { return Math.round(colour[i] + (toward[i] - colour[i]) * step / 20); });
+      if (contrast(mixed, behind) >= need || step === 20) return "rgb(" + mixed.join(", ") + ")";
+    }
+    return null;
+  }
   function readableNotices() {
     document.querySelectorAll(".ww-form-check-notice").forEach(function (notice) {
       var form = notice.closest("form") || notice.parentElement;
       var reference = form && form.querySelector("label, input:not([type=hidden]), textarea, button:not([type=submit])");
       if (reference) notice.style.color = getComputedStyle(reference).color;
+      var colour = channels(getComputedStyle(notice).color);
+      var behind = backdrop(notice);
+      var better = colour && behind ? readableOn(colour, behind) : null;
+      if (better) notice.style.color = better;
     });
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", readableNotices); else readableNotices();
@@ -175,7 +219,7 @@ const RECAPTCHA_LOADER = String.raw`(function () {
 export function formCheckLoader(settings) {
   if (!settings || settings.incomplete) return "";
   if (settings.provider === "turnstile") return '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>';
-  return '<style>.grecaptcha-badge{visibility:hidden}.ww-form-check-notice{font-size:max(12px,.8em);line-height:1.4;opacity:.85;margin:.5em 0 0}'
+  return '<style>.grecaptcha-badge{visibility:hidden}.ww-form-check-notice{font-size:max(12px,.8em);line-height:1.4;margin:.5em 0 0}'
     + '.ww-form-check-notice a{color:inherit;text-decoration:underline}.ww-form-check-box{margin:.5em 0}</style>'
     + `<script data-ww-form-check-config="${attr(JSON.stringify({ key: settings.siteKey, kind: settings.kind }))}">${RECAPTCHA_LOADER}</script>`;
 }

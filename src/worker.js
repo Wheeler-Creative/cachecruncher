@@ -659,6 +659,35 @@ function projectShopCatalog(snapshot, params) {
   const today = new Date().toISOString().slice(0, 10);
   const cutoffDates = layout.parts.includes("dates") ? [...new Set(rows.map(row => productCutoffDay(row, snapshot.collectionTimeZone || "UTC")).filter(day => day && day >= today))].sort().slice(0, 30) : [];
   if (params.get("cutoffDate")) rows = rows.filter(row => productCutoffDay(row, snapshot.collectionTimeZone || "UTC") === params.get("cutoffDate"));
+  // Suggestions (docs/commerce/product-suggestions.md): the products to show beside one product (related=<its page's
+  // address>) or beside a cart (with=<the ids in it>). Never the products themselves, and in a shop only what can be
+  // bought online now. The owner's picks for those products come first, in the order given; then whatever shares the
+  // most categories, brand and tags with them; then the rest, so a small shop with no categories still has some.
+  const inCart = new Set(String(params.get("with") || "").split(",").slice(0, 100));
+  const beside = params.has("related") ? rows.filter((row) => route(row.sourcePath) === route(params.get("related")))
+    : params.has("with") ? rows.filter((row) => inCart.has(row.id)) : null;
+  let suggestionRank = null;
+  if (beside) {
+    const own = new Set(beside.map((row) => row.sourceKey || row.id));
+    const selling = storeMode(snapshot.storeDisplay) === "shop";
+    rows = !beside.length ? [] : rows.filter((row) => !own.has(row.sourceKey || row.id)
+      && (!selling || (row.active && row.purchasable && row.catalog?.inStoreOnly !== true)));
+    const picks = beside.flatMap((row) => row.catalog?.related || []).map(String);
+    const lower = (value) => String(value || "").toLowerCase();
+    const besideCategories = new Set(beside.flatMap(categoriesOf).map(route));
+    const besideTags = new Set(beside.flatMap((row) => row.catalog?.tags || []).map(lower));
+    const besideBrands = new Set(beside.map((row) => lower(row.catalog?.brand)).filter(Boolean));
+    suggestionRank = (group) => {
+      const picked = group.map((row) => picks.findIndex((pick) => pick === row.sourceKey || pick === row.id || route(pick) === route(row.sourcePath)))
+        .filter((at) => at !== -1);
+      const row = group[0];
+      return { pick: picked.length ? Math.min(...picked) : Infinity,
+        score: categoriesOf(row).filter((value) => besideCategories.has(route(value))).length * 4
+          + (besideBrands.has(lower(row.catalog?.brand)) ? 2 : 0)
+          + (row.catalog?.tags || []).filter((tag) => besideTags.has(lower(tag))).length,
+        place: Number.isSafeInteger(row.catalog?.position) ? row.catalog.position : Infinity };
+    };
+  }
   if (category !== "*") rows = rows.filter((row) => categoriesOf(row).some((value) => route(value) === route(category)));
   // A rolling window: only products whose order cutoff is the next one still open.
   let cutoffWindow = null;
@@ -716,7 +745,14 @@ function projectShopCatalog(snapshot, params) {
   const when = (group) => sort === "newest"
     ? Math.max(...group.map((row) => Date.parse(row.createdAt || "") || -Infinity))
     : Math.min(...group.map((row) => { const at = Date.parse(row.catalog?.orderCutoffAt || ""); return at > Date.now() ? at : Infinity; }));
+  const ranks = suggestionRank ? new Map(entries.map((group) => [group, suggestionRank(group)])) : null;
   entries.sort((a, b) => {
+    if (ranks) {
+      const left = ranks.get(a), right = ranks.get(b);
+      if (left.pick !== right.pick) return left.pick < right.pick ? -1 : 1;
+      if (left.score !== right.score) return right.score - left.score;
+      return left.place === right.place ? byTitle(a, b) : left.place < right.place ? -1 : 1;
+    }
     if (places) { const left = places.get(a), right = places.get(b); return left === right ? byTitle(a, b) : left < right ? -1 : 1; }
     if (sort === "name-desc") return byTitle(b, a);
     if (sort === "newest" || sort === "cutoff") {
@@ -1313,10 +1349,14 @@ async function serveCommerceProductPage(request, env, pathname) {
     || (product.catalog?.imageLayout === undefined && ["single", "luxury"].includes(product.catalog?.imagePresentation));
   const themed = STORE_PRODUCT_TEMPLATE && !layoutChosen ? renderProductTemplate(STORE_PRODUCT_TEMPLATE, products.filter(onPage),
     { mode, origin: new URL(request.url).origin, path: route }) : "";
-  // What the store says beyond the theme's section (where the shop is, the product's facts, reviews, policies) follows
-  // it, in one box at the store's width.
+  // Where the page's script lists other products to suggest (storeSuggestions in shop-policy.js;
+  // docs/commerce/product-suggestions.md): after the reviews, wearing the copied shop's own cards where it kept them.
+  const suggested = storeSuggestions(snapshot.storeDisplay, snapshot.built).product
+    ? '<section class="ww-store-suggestions" data-ww-suggestions="product"' + (themed && STORE_SHOP_THEME?.cards ? ' data-ww-product-cards' : '') + ' hidden></section>' : "";
+  // What the store says beyond the theme's section (where the shop is, the product's facts, reviews, suggestions,
+  // policies) follows it, in one box at the store's width.
   const after = themed ? (inStore && snapshot.inStoreNote ? '<p class="ww-store-status" role="status">' + status + '</p>' : "")
-    + publicationMarkup + storeReviewsMarkup(reviews) + storePolicyLinks(snapshot, "product") : "";
+    + publicationMarkup + storeReviewsMarkup(reviews) + suggested + storePolicyLinks(snapshot, "product") : "";
   // A copied product's description as its owner formatted it, while its words are the ones it came with.
   const formattedDescription = themed ? "" : productDescriptionHtml(product.description, product.catalog?.richDescription);
   const main = themed ? themed + (after ? '<div class="ww-store-after">' + after + '</div>' : "")
@@ -1328,7 +1368,7 @@ async function serveCommerceProductPage(request, env, pathname) {
       : '<p class="ww-store-description">' + escapeStoreHtml(product.description) + '</p>')
     + (image ? '<img class="ww-store-image" src="' + escapeStoreHtml(image) + '" alt="' + escapeStoreHtml(product.title) + '" loading="eager">' : '')
     + (product.catalog?.releaseAt ? '<p>Expected release: <time datetime="' + escapeStoreHtml(product.catalog.releaseAt) + '">' + escapeStoreHtml(product.catalog.releaseDate || product.catalog.releaseAt.slice(0, 10)) + '</time></p>' : '')
-    + publicationMarkup + (mode === "shop" ? '<p role="status" aria-live="polite">' + status + '</p>' : '') + '</article>' + storeReviewsMarkup(reviews) + storePolicyLinks(snapshot, "product")
+    + publicationMarkup + (mode === "shop" ? '<p role="status" aria-live="polite">' + status + '</p>' : '') + '</article>' + storeReviewsMarkup(reviews) + suggested + storePolicyLinks(snapshot, "product")
     + '<script type="application/ld+json">' + JSON.stringify(schema).replace(/</g, "\\u003c") + '</script>';
   // The owner's search title and description (catalog.search) when set, from whichever option of the product has them
   // (Shopify's export gives them on its first row only); the website's name follows a search title that does not already
@@ -2263,8 +2303,9 @@ const { serveReviewPage, proxyReview } = (function createReviewRuntime({ escapeS
 const { routeRsvp } = (function createRsvpRuntime({ siteId, siteName, platformOrigin, version = 1, assetsFromPlatform = false }) {
   const files = ["ww-rsvp.js", "ww-rsvp.css", "ww-rsvp-card.js", "ww-rsvp-card.css"];
   const privateHeaders = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow", "x-content-type-options": "nosniff" };
-  // The card's pictures may be the website's own or anywhere on https; the page talks only to its own website.
-  const pagePolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https: data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+  // The card's pictures may be the website's own or anywhere on https; its type and everything else come from the
+  // website itself.
+  const pagePolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https: data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
   const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...privateHeaders, "content-type": "application/json; charset=utf-8" } });
 
@@ -2288,6 +2329,17 @@ const { routeRsvp } = (function createRsvpRuntime({ siteId, siteName, platformOr
         "content-type": name.endsWith(".css") ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
         "cache-control": "public, max-age=300", "x-content-type-options": "nosniff" } });
     } catch { return new Response("Unavailable", { status: 503, headers: { "retry-after": "30" } }); }
+  }
+
+  // The card's type: one font file, kept by the platform (/api/site-rsvp-fonts/), passed on as it is.
+  async function serveFont(request, path) {
+    if (!["GET", "HEAD"].includes(request.method)) return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
+    try {
+      const upstream = await fetch(platformOrigin + "/api/site-rsvp-fonts/" + path, { redirect: "manual", signal: AbortSignal.timeout(20000) });
+      if (!upstream.ok) { await upstream.body?.cancel().catch(() => {}); return new Response("Not found", { status: upstream.status === 404 ? 404 : 503, headers: { "cache-control": "no-store" } }); }
+      return new Response(request.method === "HEAD" ? null : upstream.body, { headers: {
+        "content-type": "font/woff2", "cache-control": "public, max-age=31536000, immutable", "x-content-type-options": "nosniff" } });
+    } catch { return new Response("Unavailable", { status: 503, headers: { "retry-after": "30", "cache-control": "no-store" } }); }
   }
 
   async function proxy(request, env) {
@@ -2325,9 +2377,9 @@ const { routeRsvp } = (function createRsvpRuntime({ siteId, siteName, platformOr
     } catch { return reply({ error: "Replies can't be sent just now. Please try again in a minute." }, 503); }
   }
 
-  // The page, its calls, and (hosted as written) its files; anything else is not this runtime's. ownPage answers the
-  // website's own file at the address, if it has one (a built website's ASSETS), and it wins unless the link is an
-  // invitation's.
+  // The page, its calls, the card's type, and (hosted as written) its files; anything else is not this runtime's.
+  // ownPage answers the website's own file at the address, if it has one (a built website's ASSETS), and it wins unless
+  // the link is an invitation's.
   async function routeRsvp(request, env, { ownPage } = {}) {
     const url = new URL(request.url), pathname = url.pathname;
     if (pathname === "/rsvp" || pathname === "/rsvp/") {
@@ -2339,11 +2391,13 @@ const { routeRsvp } = (function createRsvpRuntime({ siteId, siteName, platformOr
       return servePage(request);
     }
     if (pathname.startsWith("/api/rsvp/")) return proxy(request, env);
+    const font = /^\/ww-rsvp-fonts\/([a-z0-9-]{1,60}\/[1-9]00-(?:latin|latin-ext)\.woff2)$/.exec(pathname);
+    if (font) return serveFont(request, font[1]);
     if (assetsFromPlatform && files.includes(pathname.slice(1))) return serveFile(request, pathname.slice(1));
     return null;
   }
   return { routeRsvp };
-})({ siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN, version: 1 });
+})({ siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN, version: 2 });
 
 // The website's icon (docs/site-icon.md): the picture the owner chose, or the website's initials on its own button
 // colour, drawn here. The choice is a small public record in storage, read at most once a minute, so it takes effect
@@ -2500,7 +2554,7 @@ const siteRequestHandler = {
         turnstileEnabled: formCheckCapabilities(env).formCheckProvider === "turnstile",
         siteApi: SITE_API_PREFIX,
         // The invitation page (/rsvp/) and its replies, at this version (scripts/invitations/rsvp-runtime.mjs).
-        rsvp: 1
+        rsvp: 2
       }, {
         headers: { "cache-control": "no-store" }
       });
@@ -2726,6 +2780,37 @@ function storeMode(display) {
   const mode = display && display.mode;
   return mode === 'gallery' || mode === 'catalog' ? mode : 'shop';
 }
+function storeSuggestions(display, shop) {
+  const choice = display && display.suggestions;
+  const built = shop && shop.suggestions && typeof shop.suggestions === 'object' ? shop.suggestions : {};
+  const words = display && display.suggestionWords && typeof display.suggestionWords === 'object' ? display.suggestionWords : {};
+  const gallery = display && display.mode === 'gallery';
+  const place = (name, heading, count) => {
+    const from = built[name] && typeof built[name] === 'object' ? built[name] : {};
+    const on = !gallery && (choice === 'both' || choice === name || ((choice === undefined || choice === null || choice === 'site') && Boolean(built[name])));
+    if (!on || (name === 'cart' && display && display.mode === 'catalog')) return null;
+    const limit = Math.floor(Number(from.limit));
+    return { heading: String(words[name] || from.heading || heading).slice(0, 80), limit: limit >= 1 && limit <= 12 ? limit : count };
+  };
+  return { product: place('product', 'You may also like', 4), cart: place('cart', 'You might also like', 3) };
+}
+function freeShippingFrom(store) {
+  if (!store) return 0;
+  if (store.freeShippingFrom !== undefined && store.freeShippingFrom !== null) {
+    const from = Number(store.freeShippingFrom);
+    return Number.isSafeInteger(from) && from > 0 ? from : 0;
+  }
+  const flat = store.shippingMode === 'flat_rate' ? Number(store.freeShippingOverAmount) : 0;
+  return Number.isSafeInteger(flat) && flat > 0 ? flat : 0;
+}
+function freeShippingMoney(amount, currency) {
+  const code = /^[A-Z]{3}$/i.test(String(currency || '')) ? String(currency).toUpperCase() : 'USD';
+  try {
+    const digits = new Intl.NumberFormat('en-US', { style: 'currency', currency: code }).resolvedOptions().maximumFractionDigits;
+    const value = Number(amount) / Math.pow(10, digits);
+    return new Intl.NumberFormat('en-US', { style: 'currency', currency: code, minimumFractionDigits: Number.isInteger(value) ? 0 : digits, maximumFractionDigits: digits }).format(value);
+  } catch (_) { return String(amount); }
+}
 function readableBannerColors(banner) {
   const TONES = {accent:['#213e52','#ffffff'],neutral:['#eef2f4','#243542'],warm:['#f2e4c8','#41331d']};
   const REQUIRED = 4.5, TARGET = 4.54; // a little over, so a browser's rounding never lands under the rule
@@ -2872,6 +2957,7 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
   config: SHOP_COLLECTION_CONFIG, readCommerceSnapshot, escapeStoreHtml, commercePage, shopMenuGroups,
   projectShopCatalog, shopCollectionIndex, shopMenuFilter, resolveShopCollection, legacycommerceRoutes,
   legacyaddCommerceNavigation, legacyaddCommerceRoutesToManifest, legacyaddCommerceRoutesToSitemap, storeBannerColorRules,
+  freeShippingFrom, freeShippingMoney,
   shopTheme = null, renderProductCardList = null
 }) {
   // A page's menus and links count the shop's products many times over; each count is worked out once per published
@@ -2953,8 +3039,13 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
     const index = indexOf(snapshot);
     const resolve = path => resolveShopCollection(snapshot,path,SHOP_COLLECTION_CONFIG,index);
     const now = Date.now();
-    const banners = (snapshot.storeBanners || []).map((banner,position)=>({...banner,position})).filter(banner=>banner.enabled && (!banner.startsAt || Date.parse(banner.startsAt)<=now) && (!banner.endsAt || Date.parse(banner.endsAt)>now)).slice(0,4);
-    const bannerMarkup = banners.length ? '<aside class="ww-store-announcements" aria-label="Store announcements">'+banners.map(banner=>'<div class="ww-store-announcement" data-ww-banner-index="'+banner.position+'" data-tone="'+escapeStoreHtml(banner.tone)+'"><span>'+escapeStoreHtml(banner.message)+'</span>'+(banner.href?'<a href="'+escapeStoreHtml(banner.href)+'">'+escapeStoreHtml(banner.linkLabel || 'Learn more')+'</a>':'')+'</div>').join('')+'</aside>' : '';
+    // The free-shipping announcement (docs/commerce/free-shipping-bar.md) shows only while the shop sells and has an amount
+    // orders ship free from; {amount} in its words is that amount, and the store's script counts the shopper's cart toward it.
+    const shipsFreeFrom = ["gallery","catalog"].includes(snapshot.storeDisplay?.mode) ? 0 : freeShippingFrom(snapshot);
+    const shipsFreeCurrency = /^[A-Za-z]{3}$/.test(String(snapshot.shippingCurrency || "")) ? String(snapshot.shippingCurrency).toUpperCase() : "USD";
+    const banners = (snapshot.storeBanners || []).map((banner,position)=>({...banner,position})).filter(banner=>banner.enabled && (!banner.startsAt || Date.parse(banner.startsAt)<=now) && (!banner.endsAt || Date.parse(banner.endsAt)>now) && (banner.freeShipping !== true || shipsFreeFrom > 0)).slice(0,4);
+    const bannerWords = banner => banner.freeShipping === true ? String(banner.message).split("{amount}").join(freeShippingMoney(shipsFreeFrom, shipsFreeCurrency)) : banner.message;
+    const bannerMarkup = banners.length ? '<aside class="ww-store-announcements" aria-label="Store announcements">'+banners.map(banner=>'<div class="ww-store-announcement" data-ww-banner-index="'+banner.position+'" data-tone="'+escapeStoreHtml(banner.tone)+'"'+(banner.freeShipping === true ? ' data-ww-free-shipping="'+shipsFreeFrom+'" data-ww-free-shipping-currency="'+shipsFreeCurrency+'" data-ww-store-site="'+escapeStoreHtml(snapshot.siteId || "")+'"' : '')+'><span'+(banner.freeShipping === true ? ' aria-live="polite"' : '')+'>'+escapeStoreHtml(bannerWords(banner))+'</span>'+(banner.href?'<a href="'+escapeStoreHtml(banner.href)+'">'+escapeStoreHtml(banner.linkLabel || 'Learn more')+'</a>':'')+'</div>').join('')+'</aside>' : '';
     // Each banner's own colours, kept readable: one saved before colours were checked is corrected here.
     const bannerColors = storeBannerColorRules(banners);
     let headerFound = false, contentStarted = false, headerEnded = false, bannersAfterBars = false;
@@ -3048,6 +3139,7 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
       config: SHOP_COLLECTION_CONFIG, readCommerceSnapshot, escapeStoreHtml, commercePage, shopMenuGroups,
       projectShopCatalog, shopCollectionIndex, shopMenuFilter, resolveShopCollection, legacycommerceRoutes,
       legacyaddCommerceNavigation, legacyaddCommerceRoutesToManifest, legacyaddCommerceRoutesToSitemap, storeBannerColorRules,
+      freeShippingFrom, freeShippingMoney,
       shopTheme: typeof STORE_SHOP_THEME === "undefined" ? null : STORE_SHOP_THEME,
       renderProductCardList: typeof renderProductCardList === "function" ? renderProductCardList : null
     });

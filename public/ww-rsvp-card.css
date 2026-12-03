@@ -11,31 +11,70 @@
 .wwc-wrap > * { grid-area: 1 / 1; }
 
 /* ── The card ──────────────────────────────────────────────────────────────────────────────────────────────────── */
+/* Its type and spacing follow the card's own width (cqi), never the window's: the designer draws the card at a phone's
+   width beside a wide window, and window-sized type broke the heading mid-word there (owner, 2026-12-02: "Engageme /
+   nt Party"). At a phone's width the sizes are what they were. */
 .wwc-card {
-  position: relative; overflow: hidden; width: min(100%, 560px); box-sizing: border-box; align-self: start;
+  position: relative; overflow: hidden; width: min(100%, 560px); box-sizing: border-box; align-self: start; container-type: inline-size;
   background: var(--wwc-paper); color: var(--wwc-ink); border-radius: 4px; padding: 14px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, .08), 0 28px 60px -18px rgba(0, 0, 0, .35); text-align: center;
 }
 .wwc-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .16; }
 .wwc-inner {
   position: relative; border: 1px solid color-mix(in srgb, var(--wwc-accent) 70%, transparent); outline: 1px solid color-mix(in srgb, var(--wwc-accent) 35%, transparent);
-  outline-offset: -7px; padding: clamp(28px, 7vw, 52px) clamp(18px, 6vw, 44px);
+  outline-offset: -7px; padding: clamp(28px, 8.3cqi, 52px) clamp(18px, 7.1cqi, 44px);
 }
 .wwc-inner > * { margin: 0; }
-.wwc-monogram { font-family: var(--wwc-heading); color: var(--wwc-accent-text, var(--wwc-accent)); font-size: clamp(24px, 6vw, 32px); letter-spacing: .2em; margin-bottom: 18px; }
+.wwc-monogram { font-family: var(--wwc-heading); color: var(--wwc-accent-text, var(--wwc-accent)); font-size: clamp(24px, 7.1cqi, 32px); letter-spacing: .2em; margin-bottom: 18px; }
 .wwc-picture { display: block; width: 100%; max-height: 340px; object-fit: cover; border-radius: 2px; margin: 0 auto 22px; }
 .wwc-to { font-size: 12px; letter-spacing: .22em; text-transform: uppercase; color: var(--wwc-accent-text, var(--wwc-accent)); margin-bottom: 16px; }
-.wwc-kicker { font-size: clamp(14px, 3.6vw, 16px); line-height: 1.5; margin-bottom: 12px; }
-.wwc-heading { font-family: var(--wwc-heading); font-weight: 400; font-size: clamp(32px, 8.5vw, 54px); line-height: 1.12; letter-spacing: .01em; overflow-wrap: anywhere; }
+.wwc-kicker { font-size: clamp(14px, 4.3cqi, 16px); line-height: 1.5; margin-bottom: 12px; }
+/* A word too long for the card is drawn smaller until it fits (--wwc-heading-fit, fitHeading in public/ww-rsvp-card.js);
+   only a word that still cannot fit at half size breaks. */
+.wwc-heading { font-family: var(--wwc-heading); font-weight: 400; font-size: calc(clamp(32px, 10.1cqi, 54px) * var(--wwc-heading-fit, 1)); line-height: 1.12; letter-spacing: .01em;
+  overflow-wrap: break-word; text-wrap: balance; }
+.wwc-heading.is-fitting { overflow-wrap: normal; }
 .wwc-ornament { position: relative; width: 120px; height: 14px; margin: 18px auto 20px; }
 .wwc-ornament::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: linear-gradient(90deg, transparent, var(--wwc-accent) 30%, var(--wwc-accent) 70%, transparent); }
 .wwc-ornament::after { content: ""; position: absolute; left: 50%; top: 50%; width: 7px; height: 7px; background: var(--wwc-accent); transform: translate(-50%, -50%) rotate(45deg); }
-.wwc-body { font-size: clamp(15px, 3.8vw, 17px); line-height: 1.65; margin: 0 0 12px; }
+.wwc-body { font-size: clamp(15px, 4.5cqi, 17px); line-height: 1.65; margin: 0 0 12px; }
 .wwc-events { list-style: none; padding: 0; margin: 22px 0 4px; display: grid; gap: 16px; }
 .wwc-event { display: grid; gap: 3px; }
-.wwc-event-name { font-family: var(--wwc-heading); font-size: clamp(17px, 4.4vw, 20px); letter-spacing: .06em; color: var(--wwc-accent-text, var(--wwc-accent)); }
+.wwc-event-name { font-family: var(--wwc-heading); font-size: clamp(17px, 5.2cqi, 20px); letter-spacing: .06em; color: var(--wwc-accent-text, var(--wwc-accent)); }
 .wwc-event-when, .wwc-event-place { font-size: 15px; line-height: 1.45; }
 .wwc-closing { margin-top: 20px; font-style: italic; font-size: 15px; line-height: 1.5; }
+
+/* ── A designed card (wwc-design-custom, public/ww-rsvp-card.js drawCustom): its own drawing, held inside the card's box.
+   Its styles reach only inside .wwc-custom; paint containment keeps anything it positions from leaving the box (over
+   the reply form, say). A soft shadow follows the drawing's own shape. ── */
+.wwc-card.is-custom { padding: 0; background: none; box-shadow: none; border-radius: 0; text-align: initial; overflow: visible; container-type: inline-size; }
+.wwc-custom { position: relative; isolation: isolate; contain: paint; overflow: hidden; color: var(--wwc-ink);
+  filter: drop-shadow(0 22px 30px rgba(0, 0, 0, .22)) drop-shadow(0 1px 2px rgba(0, 0, 0, .08)); }
+.wwc-custom .wwc-empty { display: none !important; }
+.wwc-custom-more { padding: 22px 24px 28px; background: var(--wwc-paper); color: var(--wwc-ink); text-align: center; font-family: var(--wwc-body); }
+.wwc-custom-more > * { margin: 0 0 10px; }
+/* Its own motion waits until the card has opened, and stops six seconds after (the stage is then is-settled). */
+.wwc-stage:not(.is-open) .wwc-custom, .wwc-stage:not(.is-open) .wwc-custom *, .wwc-stage:not(.is-open) .wwc-custom *::before, .wwc-stage:not(.is-open) .wwc-custom *::after,
+.wwc-stage.is-settled .wwc-custom, .wwc-stage.is-settled .wwc-custom *, .wwc-stage.is-settled .wwc-custom *::before, .wwc-stage.is-settled .wwc-custom *::after {
+  animation-play-state: paused !important;
+}
+/* Still (a thumbnail, or less motion asked for): every animation shown at its end. */
+.wwc-stage.is-still .wwc-card.is-custom { padding: 0; }
+.wwc-stage.is-still .wwc-custom, .wwc-stage.is-still .wwc-custom *, .wwc-stage.is-still .wwc-custom *::before, .wwc-stage.is-still .wwc-custom *::after {
+  animation-duration: 0s !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0s !important;
+}
+
+/* ── Type from Google Fonts (has-type-*): the chosen weight and size over the design's own ──────────────────────── */
+.wwc-stage.has-type-heading .wwc-heading { font-weight: var(--wwc-heading-weight); font-size: calc(clamp(32px, 10.1cqi, 54px) * var(--wwc-heading-scale, 1) * var(--wwc-heading-fit, 1)); letter-spacing: normal; }
+.wwc-stage.has-type-body .wwc-inner { font-weight: var(--wwc-body-weight); }
+/* The accent face carries the lines around the heading: the line above it, each event's name and the closing. */
+.wwc-stage.has-type-accent .wwc-kicker, .wwc-stage.has-type-accent .wwc-closing, .wwc-stage.has-type-accent .wwc-event-name {
+  font-family: var(--wwc-accent-font); font-weight: var(--wwc-accent-weight); font-style: normal; letter-spacing: normal; text-transform: none;
+}
+.wwc-stage.has-type-accent .wwc-kicker { font-size: calc(clamp(18px, 5.5cqi, 22px) * var(--wwc-accent-scale, 1)); }
+.wwc-stage.has-type-accent .wwc-closing { font-size: calc(19px * var(--wwc-accent-scale, 1)); }
+.wwc-stage.has-type-accent .wwc-event-name { font-size: calc(clamp(19px, 5.7cqi, 23px) * var(--wwc-accent-scale, 1)); }
+
 
 /* ── Designs ───────────────────────────────────────────────────────────────────────────────────────────────────── */
 .wwc-design-deco .wwc-inner { border-width: 2px; outline-width: 1px; outline-offset: -9px; }
@@ -44,7 +83,7 @@
 }
 .wwc-design-deco .wwc-inner::before { top: 14px; left: 14px; border-right: 0; border-bottom: 0; box-shadow: -6px -6px 0 -4px var(--wwc-accent); }
 .wwc-design-deco .wwc-inner::after { bottom: 14px; right: 14px; border-left: 0; border-top: 0; box-shadow: 6px 6px 0 -4px var(--wwc-accent); }
-.wwc-design-deco .wwc-heading { text-transform: uppercase; letter-spacing: .14em; font-size: clamp(26px, 7vw, 42px); }
+.wwc-design-deco .wwc-heading { text-transform: uppercase; letter-spacing: .14em; font-size: calc(clamp(26px, 8.3cqi, 42px) * var(--wwc-heading-fit, 1)); }
 .wwc-design-deco .wwc-to, .wwc-design-deco .wwc-event-name { letter-spacing: .3em; text-transform: uppercase; font-size: 13px; }
 .wwc-design-deco .wwc-ornament { width: 76px; height: 38px; }
 .wwc-design-deco .wwc-ornament::before { top: auto; bottom: 0; }
@@ -69,15 +108,15 @@
 
 /* ── Openings ──────────────────────────────────────────────────────────────────────────────────────────────────── */
 /* Envelope: the flap opens, a card rises out of it, the envelope falls away and the card itself comes forward. */
-.wwc-envelope { position: relative; align-self: start; width: min(100%, 460px); aspect-ratio: 1.5; cursor: pointer; filter: drop-shadow(0 24px 26px rgba(0, 0, 0, .28)); }
+.wwc-envelope { position: relative; align-self: start; width: min(100%, 460px); aspect-ratio: 1.5; container-type: inline-size; cursor: pointer; filter: drop-shadow(0 24px 26px rgba(0, 0, 0, .28)); }
 .wwc-envelope > div { position: absolute; border-radius: 6px; }
 .wwc-envelope-back { inset: 0; background: var(--wwc-envelope); }
 .wwc-peek { left: 7%; right: 7%; top: 7%; height: 86%; z-index: 1; display: grid; place-items: center; background: var(--wwc-paper); border: 1px solid var(--wwc-accent);
-  border-radius: 3px !important; font-family: var(--wwc-heading); font-size: clamp(22px, 6vw, 30px); letter-spacing: .2em; color: var(--wwc-accent-text, var(--wwc-accent)); }
+  border-radius: 3px !important; font-family: var(--wwc-heading); font-size: clamp(22px, 6.6cqi, 30px); letter-spacing: .2em; color: var(--wwc-accent-text, var(--wwc-accent)); }
 .wwc-envelope-front { inset: 0; z-index: 2; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 11%;
   background: linear-gradient(160deg, color-mix(in srgb, var(--wwc-envelope) 92%, #fff), color-mix(in srgb, var(--wwc-envelope) 90%, #000));
   clip-path: polygon(0 0, 50% 54%, 100% 0, 100% 100%, 0 100%); }
-.wwc-envelope-name { margin: 0; max-width: 80%; font-family: var(--wwc-heading); font-size: clamp(18px, 4.8vw, 24px); color: var(--wwc-envelope-ink, var(--wwc-ink)); text-align: center; line-height: 1.25; }
+.wwc-envelope-name { margin: 0; max-width: 80%; font-family: var(--wwc-heading); font-size: clamp(18px, 5.2cqi, 24px); color: var(--wwc-envelope-ink, var(--wwc-ink)); text-align: center; line-height: 1.25; }
 .wwc-flap { left: 0; right: 0; top: 0; height: 58%; z-index: 3; transform-origin: top; background: color-mix(in srgb, var(--wwc-envelope) 86%, #000);
   clip-path: polygon(0 0, 100% 0, 50% 100%); }
 /* The seal at the flap's tip, with the monogram; it breaks as the flap lifts. */

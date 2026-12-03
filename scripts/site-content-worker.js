@@ -280,8 +280,15 @@ const CREDIT_STYLE = "<style>.ww-credit{display:block;box-sizing:border-box;widt
   + "padding:.25rem 1rem;text-align:center;font-size:clamp(.8125rem,.875em,1rem);line-height:1.5}"
   + ".ww-credit a{display:inline-flex;align-items:center;min-height:44px;padding:0 .25rem;color:inherit;"
   + "text-decoration:underline;text-underline-offset:.2em}</style>";
-export function renderSiteCredit(language = "en") {
-  return `${CREDIT_STYLE}<p class="ww-credit" data-ww-credit><a href="${SITE_CREDIT_URL}">${creditWords(language)}</a></p>`;
+export function renderSiteCredit(language = "en", { styled = true } = {}) {
+  return `${styled ? CREDIT_STYLE : ""}<p class="ww-credit" data-ww-credit><a href="${SITE_CREDIT_URL}">${creditWords(language)}</a></p>`;
+}
+// Whether a page's policy lets it use a <style> of its own. One that doesn't (a guest's invitation page,
+// scripts/invitations/rsvp-runtime.mjs) styles the credit in its own stylesheet, and is sent none it would refuse.
+export function allowsInlineStyle(policy = "") {
+  const directives = Object.fromEntries(String(policy || "").split(";").map((part) => part.trim().split(/\s+/)).filter((words) => words[0]).map(([name, ...values]) => [name.toLowerCase(), values]));
+  const rule = directives["style-src-elem"] || directives["style-src"] || directives["default-src"];
+  return !rule || (rule.includes("'unsafe-inline'") && !rule.some((value) => /^'(nonce|sha256|sha384|sha512)-/.test(value)));
 }
 const OURS = /^https?:\/\/(?:www\.)?jaybirddigital\.com(?:[/?#]|$)/i;
 const NAMED = /\bJaybird\s+Digital\b/i;
@@ -289,7 +296,8 @@ export function addSiteCredit(response, { shown = true, language = "en" } = {}) 
   if (!shown || typeof HTMLRewriter === "undefined") return response;
   if (!response?.ok || !String(response.headers?.get?.("content-type") || "").includes("text/html")) return response;
   let inside = 0, footer = 0, placed = false, linked = false, named = false, tail = "", spoken = language;
-  const credit = () => renderSiteCredit(spoken);
+  const styled = allowsInlineStyle(response.headers.get("content-security-policy"));
+  const credit = () => renderSiteCredit(spoken, { styled });
   return new HTMLRewriter()
     .onDocument({ text(chunk) {
       // The footer's words arrive in pieces, so the end of the last piece is kept to catch a name split between two.

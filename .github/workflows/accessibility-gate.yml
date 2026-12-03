@@ -73,11 +73,11 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "26"
 
       - name: Install accessibility engine and browser
         run: |
-          npm install --no-save --no-package-lock playwright@1.55.1 axe-core@4.10.2
+          npm install --no-save --no-package-lock playwright@1.62.1 axe-core@4.10.2
           if [ "${JAYBIRD_RUNNER_IMAGE:-}" = aws ]; then npx playwright install chromium; else npx playwright install --with-deps chromium; fi
 
       # Deterministic repairs need no model key and this job receives none. Set
