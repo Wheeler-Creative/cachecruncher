@@ -86,7 +86,12 @@ li:has(>.ww-store-toggle).is-open>.ww-store-submenu,li:has(>.ww-store-toggle)>.w
 .ww-store-review-photos{display:flex;flex-wrap:wrap;gap:.5rem;margin-block:.5rem}.ww-store-review-photos a{display:block}.ww-store-review-photos img{display:block;width:96px;height:96px;object-fit:cover;border-radius:4px}
 .ww-store-review-reply{margin:.6rem 0 0;padding:.4rem .8rem;border-inline-start:3px solid color-mix(in srgb,currentColor 30%,transparent)}
 .ww-store-reviews-more>summary{min-height:44px;display:list-item;cursor:pointer;font-weight:600;padding-block:.6rem}
+.ww-store-question{font-weight:600}.ww-store-question p{margin:.25rem 0}
+.ww-store-review-write{margin:0 0 1rem}.ww-store-review-write a{display:inline-flex;align-items:center;min-height:44px;padding:0 1rem;border:1px solid currentColor;border-radius:4px;color:inherit;font-weight:600;text-decoration:none}.ww-store-review-write a:hover{text-decoration:underline}
 .ww-store-rating{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem;margin:.2rem 0;font-size:.9rem}.ww-store-rating a{color:inherit}
+.ww-store-quick-view{margin-top:.4rem;min-height:2.75rem;padding:.5rem 1rem;font:inherit;cursor:pointer}
+dialog.ww-store-quick{box-sizing:border-box;width:min(56rem,calc(100vw - 2rem));max-height:calc(100vh - 2rem);padding:1.25rem;border:0;border-radius:8px;overflow:auto}dialog.ww-store-quick::backdrop{background:rgba(10,20,30,.6)}
+.ww-store-quick-close{float:right;min-width:2.75rem;min-height:2.75rem;padding:.4rem .8rem;font:inherit;cursor:pointer}dialog.ww-store-quick .ww-product-detail{clear:both}dialog.ww-store-quick .ww-store-gallery{max-width:24rem}
 .ww-store-stepper{display:inline-flex;align-items:stretch;max-width:100%;vertical-align:middle}.ww-store-stepper input{box-sizing:border-box;width:3.75rem;min-height:2.75rem;margin:0;padding:.45rem .25rem;text-align:center;border-radius:0;appearance:textfield;-moz-appearance:textfield}
 .ww-store-stepper input::-webkit-outer-spin-button,.ww-store-stepper input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .ww-store-step{box-sizing:border-box;min-width:2.75rem;min-height:2.75rem;margin:0;padding:0;font:inherit;font-size:1.2rem;line-height:1;cursor:pointer}
@@ -103,6 +108,7 @@ li:has(>.ww-store-toggle).is-open>.ww-store-submenu,li:has(>.ww-store-toggle)>.w
 [data-ww-suggestions=cart] .ww-store-card .ww-store-title{font-size:1rem!important}
 [data-ww-suggestions=cart] .ww-store-card>.ww-store-add,[data-ww-suggestions=cart] .ww-store-card>.ww-store-link{grid-column:3;grid-row:1/span 4;width:auto}
 [data-ww-suggestions=cart] .ww-store-card>.ww-store-card-status{grid-column:2/-1;min-height:0}
+.ww-store-stock-alert{max-width:28rem;margin-block:.75rem 1rem}.ww-store-stock-alert[hidden],.ww-store-stock-alert [hidden]{display:none!important}.ww-store-stock-alert-title{margin:0 0 .4rem;font-weight:700}.ww-store-stock-alert-row{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.35rem .5rem;align-items:end}.ww-store-stock-alert-label{grid-column:1/-1;font-size:.9rem}.ww-store-stock-alert-email{box-sizing:border-box;width:100%;min-width:0;min-height:2.75rem;margin:0;padding:.45rem .6rem;font:inherit}.ww-store-stock-alert-send{min-height:2.75rem;margin:0;padding:.65rem 1rem;font:inherit;cursor:pointer}.ww-store-stock-alert-send:disabled{cursor:not-allowed;opacity:.65}.ww-store-stock-alert-note,.ww-store-stock-alert-status{margin:.4rem 0 0;font-size:.9rem}.ww-store-stock-alert-status{min-height:1.5em}.ww-store-stock-alert-trap{position:absolute!important;left:-10000px;width:1px;height:1px;overflow:hidden}@media(max-width:420px){.ww-store-stock-alert-row{grid-template-columns:minmax(0,1fr)}.ww-store-stock-alert-send{width:100%}}
 
 .ww-store-visually-hidden{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0 0 0 0)!important;white-space:nowrap!important;border:0!important}
 [data-ww-store-cards="photo"] .ww-store-card{padding:0;border:0}[data-ww-store-cards="photo"] .ww-store-image-link:focus-visible{outline:3px solid currentColor;outline-offset:3px}

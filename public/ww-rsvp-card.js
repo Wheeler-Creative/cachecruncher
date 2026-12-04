@@ -17,8 +17,9 @@
 // venue), apart from the owner's own photograph (picture).
 //
 // Movement: the opening (an envelope that opens, a wax seal that breaks, curtains that part, a card that unfolds, or a
-// rise) plays once; the effect (petals, gold leaves, confetti, sparkles, snow, hearts) falls over the card on a canvas in
-// front of it, as one burst that is gone within five seconds. A visitor who asked their device for less motion gets the
+// rise) plays once, within a second and a half (OPENING_MS); the effect (petals, gold leaves, confetti, sparkles, snow, hearts) falls over the card on a canvas in
+// front of it, as one burst that is gone within five seconds. Those are ready-made: a designed card may instead have the
+// designer's own opening and effect, layers it drew over the card (ownLayer), each played once and then gone. A visitor who asked their device for less motion gets the
 // card already open and still.
 
 export const CARD_DESIGNS = Object.freeze({
@@ -228,16 +229,39 @@ function eventList(events) {
 
 export const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 export const CUSTOM_MOTION_MS = 6000;
+// How long each opening plays, and when the card itself first shows in it: a designed card's own motion (a line that
+// draws itself, words that fade in) and the effect start then, so they play while it opens, not after. Owner,
+// 2026-12-02: "The card opening options are too slow they dont show things right": they took 1.3 to 2.7 seconds, and a
+// designed card's own motion waited for them to end, so its gold arch was missing all through the opening and took three
+// seconds more to draw. Seal, curtain, unfold and rise are drawn by public/ww-rsvp-card.css; the envelope by playEnvelope.
+export const OPENING_MS = Object.freeze({ envelope: 1500, seal: 800, curtain: 1050, unfold: 750, rise: 650, none: 0 });
+const SHOWN_MS = Object.freeze({ envelope: 330 });
+// The designer's own opening and effect (card.opening / card.effect "own", drawn in card.custom.opening / .effect).
+// Owner, 2026-12-02: "I would have liked both these opening and falling graphics to be customizable too. I really dont
+// like having a set of options... users should be able get some wild weird and different but creative things", "like
+// what if I wanted the ballerina to dance across when the card opens". Each is a layer drawn by a designed card's rules,
+// exactly over the card, played once and gone when its time is up: [least, most, when none is given] milliseconds. The
+// six openings and effects above are the designer's ready-made starting points, never a list the owner picks from.
+export const OWN_MOTION_MS = Object.freeze({ opening: Object.freeze([600, 4000, 2500]), effect: Object.freeze([1000, 6000, 4000]) });
+export const ownMotionMs = (part, value) => {
+  const [least, most, usual] = OWN_MOTION_MS[part], ms = Math.round(Number(value));
+  return Number.isFinite(ms) && ms > 0 ? Math.min(most, Math.max(least, ms)) : usual;
+};
+// The card's own opening or effect, when it has one: { tree, css, ms, waits }.
+export const ownLayer = (card = {}, part) => (isCustom(card) && card[part] === "own" && Array.isArray(card.custom?.[part]?.tree) && card.custom[part].tree.length ? card.custom[part] : null);
 export const isCustom = (card = {}) => card.design === "custom" && Array.isArray(card.custom?.tree) && card.custom.tree.length > 0;
 
 // A designed card's elements, built from its tree: only the elements and attributes allowed above, ids made the card's
 // own (several cards share the studio's page), pictures from the card's list, and its slots filled with the words.
 // Its styles are scoped to this drawing (styleCustom) and go on through the CSSOM, which a strict style-src allows.
 let drawings = 0;
-function drawCustom(host, card, words, options) {
+// A layer (the designer's own opening or effect, options.layer) is drawn the same way from its own tree and styles; it
+// holds only one-line words (who it is for, the initials, the names), and words it has no place for stay on the card.
+const LAYER_SLOTS = Object.freeze(["guest", "monogram", "kicker", "heading", "closing"]);
+function drawCustom(host, card, words, options, design = card.custom) {
   const scope = `wwx${++drawings}`;
   const images = Array.isArray(card.images) ? card.images : [];
-  const root = el("div", `wwc-custom ${scope}`);
+  const root = el("div", `${options.layer ? "wwc-layer" : "wwc-custom"} ${scope}`);
   const filled = new Set();
   const ref = (value) => String(value).replace(/#([A-Za-z][\w-]{0,60})/g, `#${scope}-$1`);
   const fill = (node, slot) => {
@@ -271,38 +295,42 @@ function drawCustom(host, card, words, options) {
     for (const child of children) { const built = build(child, inSvg); if (built) node.append(built); }
     // Paragraphs and the events list are page text: an SVG drawing can hold only the one-line slots.
     const slot = attributes?.["data-slot"];
-    if (!options.sample && CARD_SLOTS.includes(slot) && !filled.has(slot) && !(inSvg && (slot === "body" || slot === "events"))) fill(node, slot);
+    if (!options.sample && (options.layer ? LAYER_SLOTS : CARD_SLOTS).includes(slot) && !filled.has(slot) && !(inSvg && (slot === "body" || slot === "events"))) fill(node, slot);
     return node;
   };
-  for (const item of card.custom.tree) { const built = build(item, false); if (built) root.append(built); }
+  for (const item of design.tree) { const built = build(item, false); if (built) root.append(built); }
   // Words the drawing has no place for are not lost: they follow it, plainly. (A sample has only its own words.)
   const missing = el("div", "wwc-custom-more");
-  for (const slot of options.sample ? [] : ["kicker", "heading", "body", "events", "closing"]) {
+  for (const slot of options.sample || options.layer ? [] : ["kicker", "heading", "body", "events", "closing"]) {
     if (filled.has(slot)) continue;
     const node = el(slot === "heading" ? "h1" : "div", `wwc-${slot}`);
     fill(node, slot);
     if (!node.classList.contains("wwc-empty")) missing.append(node);
   }
   if (missing.childNodes.length) root.append(missing);
-  styleCustom(host, card.custom.css, scope, images);
+  styleCustom(host, design.css, scope, images);
   return root;
 }
 
 // The drawing's styles, made its own: the platform wrote every selector under .__card__ and every animation name as
 // __card__-name, which become this drawing's scope; url("ww-image:N") becomes the picture's address, and url(#id) the
-// drawing's own id. Kept on the host so drawing it again replaces them, and dropped once the host has left the page
-// (the owner's studio draws many previews and thumbnails, and throws each away when it draws the next).
+// drawing's own id. Kept on the host (one sheet for the card and one for each layer of its own) so drawing it again
+// replaces them, and dropped once the host has left the page (the owner's studio draws many previews and thumbnails,
+// and throws each away when it draws the next).
 const sheets = new Map();
 function unstyle(host) {
-  const old = sheets.get(host);
-  if (!old) return;
+  const kept = sheets.get(host);
+  if (!kept) return;
   sheets.delete(host);
-  if (old.sheet) document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== old.sheet);
-  for (const rule of old.rules || []) { const index = [...rule.parent.cssRules].indexOf(rule.rule); if (index >= 0) rule.parent.deleteRule(index); }
+  for (const old of kept) {
+    if (old.sheet) document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== old.sheet);
+    for (const rule of old.rules || []) { const index = [...rule.parent.cssRules].indexOf(rule.rule); if (index >= 0) rule.parent.deleteRule(index); }
+  }
 }
 function sweepStyles() {
-  for (const [host, old] of sheets) if (old.shown && !host.isConnected) unstyle(host);
+  for (const [host, kept] of sheets) if (kept.some((old) => old.shown) && !host.isConnected) unstyle(host);
 }
+const keepStyle = (host, kept) => sheets.set(host, [...(sheets.get(host) || []), kept]);
 function styleCustom(host, css, scope, images) {
   sweepStyles();
   const rules = (Array.isArray(css) ? css : []).map((rule) => String(rule)
@@ -314,14 +342,14 @@ function styleCustom(host, css, scope, images) {
     const sheet = new CSSStyleSheet();
     for (const rule of rules) { try { sheet.insertRule(rule, sheet.cssRules.length); } catch { /* one rule a browser cannot read is left out */ } }
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-    sheets.set(host, { sheet, shown: host.isConnected });
+    keepStyle(host, { sheet, shown: host.isConnected });
   } catch {
     // A browser without constructed stylesheets: the rules go into the card's own stylesheet, through the CSSOM.
     const parent = [...document.styleSheets].find((sheet) => /ww-rsvp-card\.css/.test(sheet.href || ""));
     if (!parent) return;
     const added = [];
     for (const rule of rules) { try { const index = parent.insertRule(rule, parent.cssRules.length); added.push({ parent, rule: parent.cssRules[index] }); } catch { /* left out */ } }
-    sheets.set(host, { rules: added, shown: host.isConnected });
+    keepStyle(host, { rules: added, shown: host.isConnected });
   }
 }
 
@@ -387,7 +415,10 @@ function fitSample(host, root) {
 }
 
 // Whether the card waits closed for the guest to open it (an envelope, a seal, curtains) or plays as soon as it shows.
-export const opensOnPress = (card = {}) => ["envelope", "seal", "curtain"].includes(CARD_OPENINGS[card.opening] ? card.opening : CARD_DEFAULTS.opening);
+export const opensOnPress = (card = {}) => {
+  const own = ownLayer(card, "opening");
+  return own ? own.waits !== false : ["envelope", "seal", "curtain"].includes(CARD_OPENINGS[card.opening] ? card.opening : CARD_DEFAULTS.opening);
+};
 
 // Draws the card into host and returns { stage, open, play, stop, opensOnPress }. options:
 //   guestName  - who it is addressed to, on the envelope and the card ("The Yılmaz family")
@@ -396,11 +427,14 @@ export const opensOnPress = (card = {}) => ["envelope", "seal", "curtain"].inclu
 //   still      - draw it open and still (a thumbnail, or a visitor who asked for less motion)
 //   page       - the effect falls over the whole window (the guest's page), not just the card's box
 //   onOpened   - called once the opening has finished (the reply form shows then)
-// An envelope, a seal or curtains wait closed until open() (the guest's press); the others play when open() is called.
+// An envelope, a seal, curtains or the designer's own opening that waits stay closed until open() (the guest's press); the
+// others play when open() is called.
 export function drawCard(host, card = {}, options = {}) {
   const look = cardLook(card), words = cardWords(card, options.language);
-  const opening = CARD_OPENINGS[card.opening] ? card.opening : CARD_DEFAULTS.opening;
-  const effect = CARD_EFFECTS[card.effect] ? card.effect : "none";
+  const ownOpening = ownLayer(card, "opening"), ownEffect = ownLayer(card, "effect");
+  const opening = ownOpening ? "own" : CARD_OPENINGS[card.opening] ? card.opening : CARD_DEFAULTS.opening;
+  const effect = ownEffect ? "own" : CARD_EFFECTS[card.effect] ? card.effect : "none";
+  const length = ownOpening ? ownMotionMs("opening", ownOpening.ms) : OPENING_MS[opening];
   const still = options.still === true || reducedMotion();
   host.replaceChildren();
   unstyle(host);
@@ -443,7 +477,8 @@ export function drawCard(host, card = {}, options = {}) {
   const wrap = el("div", "wwc-wrap");
   let cover = null;
   if (opening === "envelope") {
-    cover = el("div", "wwc-envelope", el("div", "wwc-envelope-back"), el("div", "wwc-peek", monogram || ""),
+    // Its parts are layers of their own, so the card itself can sit between the envelope's back and its front.
+    cover = el("div", "wwc-envelope", el("div", "wwc-envelope-back"),
       el("div", "wwc-envelope-front", options.guestName ? el("p", "wwc-envelope-name", options.guestName) : null), el("div", "wwc-flap"),
       el("div", "wwc-envelope-seal", el("span", "wwc-seal-mark", monogram || "\u2665")));
   } else if (opening === "seal") {
@@ -452,40 +487,108 @@ export function drawCard(host, card = {}, options = {}) {
   } else if (opening === "curtain") {
     cover = el("div", "wwc-cover wwc-curtains", el("div", "wwc-curtain wwc-curtain-left"), el("div", "wwc-curtain wwc-curtain-right"));
   }
+  // The designer's own: its layers over the card, its opening covering it until pressed (when it waits), its effect over
+  // everything once the card shows.
+  const layers = [["opening", ownOpening], ["effect", ownEffect]].filter(([, layer]) => layer).map(([part, layer]) => {
+    const box = el("div", `wwc-scene wwc-scene-${part}`);
+    box.append(drawCustom(host, card, words, { ...options, layer: true }, layer));
+    return { box, layer };
+  });
+  if (ownOpening && ownOpening.waits !== false) cover = layers[0].box;
   wrap.append(face);
-  if (cover) { cover.setAttribute("aria-hidden", "true"); wrap.append(cover); }
+  if (cover && !ownOpening) wrap.append(cover);
+  for (const { box } of layers) { box.setAttribute("aria-hidden", "true"); wrap.append(box); }
+  cover?.setAttribute("aria-hidden", "true");
   stage.append(canvas, wrap);
   host.append(stage);
   if (!custom) fitHeading(face.querySelector(".wwc-heading"));
 
-  let drift = null, timer = 0, settle = 0, opened = false;
+  let drift = null, timer = 0, showing = 0, settle = 0, effecting = 0, opened = false, moving = [];
+  // The card shows: a designed card's own motion plays from now, and stops six seconds later (WCAG 2.2.2: nothing keeps
+  // moving beside the guest's reply without a way to stop it); the effect falls from now.
+  const show = () => {
+    stage.classList.add("is-shown");
+    if (!still && effect === "own") effecting = setTimeout(() => stage.classList.add("is-effect-done"), ownMotionMs("effect", ownEffect.ms));
+    else if (!still && effect !== "none") drift = startEffect(canvas, effect, look);
+    if (custom && !still) settle = setTimeout(() => stage.classList.add("is-settled"), CUSTOM_MOTION_MS);
+  };
   const finish = () => {
     if (opened) return;
     opened = true;
+    if (!stage.classList.contains("is-shown")) { clearTimeout(showing); show(); }
+    for (const animation of moving) animation.cancel();
+    moving = [];
     stage.classList.add("is-open");
-    // A designed card's own motion plays once it is open, and stops six seconds later (WCAG 2.2.2: nothing keeps
-    // moving beside the guest's reply without a way to stop it).
-    if (custom) settle = setTimeout(() => stage.classList.add("is-settled"), CUSTOM_MOTION_MS);
     options.onOpened?.();
   };
   const open = () => {
     if (stage.classList.contains("is-playing") || opened) return;
     stage.classList.add("is-playing");
-    if (!still && effect !== "none") drift = startEffect(canvas, effect, look);
-    // The opening's own length (public/ww-rsvp-card.css); a tab in the background never sends animationend.
-    timer = setTimeout(finish, still || opening === "none" ? 0 : { rise: 1300, unfold: 1500, curtain: 2200, seal: 1900 }[opening] || 2700);
+    if (!still && opening === "envelope") moving = playEnvelope(face, cover);
+    // The opening's own length; a tab in the background never sends animationend.
+    const shown = still ? 0 : SHOWN_MS[opening] || 0;
+    if (shown) showing = setTimeout(show, shown); else show();
+    timer = setTimeout(finish, still ? 0 : length);
   };
-  if (still) { stage.classList.add("is-still", "is-playing"); finish(); }
+  if (still) { stage.classList.add("is-still", "is-playing"); show(); finish(); }
   cover?.addEventListener("click", open);
-  const stop = () => { clearTimeout(timer); clearTimeout(settle); drift?.stop(); };
+  const stop = () => { clearTimeout(timer); clearTimeout(showing); clearTimeout(settle); clearTimeout(effecting); drift?.stop(); for (const animation of moving) animation.cancel(); moving = []; };
   // Playing again from the start, for the designer's Play button; a designed card is drawn again, so its own motion
   // starts over too.
   const play = () => {
-    stop(); opened = false; stage.classList.remove("is-playing", "is-open", "is-still", "is-settled");
-    if (custom) face.replaceChildren(drawCustom(host, card, words, options));
+    stop(); opened = false; stage.classList.remove("is-playing", "is-open", "is-still", "is-shown", "is-settled", "is-effect-done");
+    if (custom) {
+      unstyle(host);
+      face.replaceChildren(drawCustom(host, card, words, options));
+      for (const { box, layer } of layers) box.replaceChildren(drawCustom(host, card, words, { ...options, layer: true }, layer));
+    }
     void stage.offsetWidth; open();
   };
   return { stage, open, play, stop, opensOnPress: !still && Boolean(cover) };
+}
+
+// The envelope, played on the card's own layers: the seal breaks and the flap opens; the card itself (drawn small enough to
+// fit inside) slides up out of the envelope; the envelope drops away and the card grows to its place. The card keeps its
+// place under the closed envelope, so nothing around it moves. Measured in the card's own layout (the studio scales the
+// whole preview), at the press. Each part has one animation over the whole opening, so no later part overrides an
+// earlier one. Returns the animations, cancelled when the card is open.
+const ENVELOPE = Object.freeze({ seal: [0, 240], flap: [60, 440], out: [330, 860], away: [840, 1240], forward: [880, OPENING_MS.envelope - 20] });
+function playEnvelope(face, envelope) {
+  const back = envelope.querySelector(".wwc-envelope-back"), front = envelope.querySelector(".wwc-envelope-front");
+  const flap = envelope.querySelector(".wwc-flap"), seal = envelope.querySelector(".wwc-envelope-seal");
+  const cw = face.offsetWidth, ch = face.offsetHeight, ew = envelope.offsetWidth, eh = envelope.offsetHeight;
+  if (!cw || !ch || !ew || !eh || typeof face.animate !== "function") return [];
+  const total = OPENING_MS.envelope, at = (ms) => Math.min(1, ms / total);
+  const dx = envelope.offsetLeft - face.offsetLeft, dy = envelope.offsetTop - face.offsetTop;
+  const scale = Math.min(1, (ew * 0.86) / cw), x = dx + (ew - scale * cw) / 2, top = dy + eh * 0.13;
+  // Out far enough to be seen, never past the top of its own place.
+  const lift = Math.max(0, Math.min(scale * ch * 0.55, Math.max(top, eh * 0.45)));
+  const inside = (up) => ({ transform: `translate(${x}px, ${top - up}px) scale(${scale})`,
+    clipPath: `inset(0px 0px ${Math.max(0, ch - (dy + eh - top + up) / scale)}px 0px)` });
+  const [outFrom, outTo] = ENVELOPE.out, [awayFrom, awayTo] = ENVELOPE.away, [forwardFrom] = ENVELOPE.forward;
+  const drop = `translateY(${Math.round(eh * 0.4)}px)`, half = `translateY(${Math.round(eh * 0.2)}px)`;
+  const play = (element, keyframes) => element ? [element.animate(keyframes, { duration: total, fill: "both" })] : [];
+  return [
+    ...play(face, [{ offset: 0, ...inside(0) }, { offset: at(outFrom), ...inside(0), easing: "cubic-bezier(.25, .7, .3, 1)" },
+      { offset: at(outTo), ...inside(lift) }, { offset: at(forwardFrom), ...inside(lift), easing: "cubic-bezier(.2, .75, .25, 1)" },
+      { offset: 1, transform: "translate(0px, 0px) scale(1)", clipPath: "inset(0px 0px 0px 0px)" }]),
+    ...play(seal, [{ offset: 0, transform: "translate(-50%, -50%) scale(1)", opacity: 1 }, { offset: at(70), transform: "translate(-50%, -50%) scale(1.14)", opacity: 1 },
+      { offset: at(ENVELOPE.seal[1]), transform: "translate(-50%, -50%) scale(.5) rotate(-24deg)", opacity: 0 }, { offset: 1, transform: "translate(-50%, -50%) scale(.5) rotate(-24deg)", opacity: 0 }]),
+    // Past half way the open flap is behind the card coming out.
+    ...play(flap, [{ offset: 0, transform: "translateY(0px) perspective(900px) rotateX(0deg)", zIndex: 3, opacity: 1 },
+      { offset: at(ENVELOPE.flap[0]), transform: "translateY(0px) perspective(900px) rotateX(0deg)", zIndex: 3, opacity: 1, easing: "ease-in" },
+      { offset: at(240), transform: "translateY(0px) perspective(900px) rotateX(90deg)", zIndex: 3, opacity: 1, easing: "ease-out" },
+      { offset: at(241), transform: "translateY(0px) perspective(900px) rotateX(90deg)", zIndex: 0, opacity: 1, easing: "ease-out" },
+      { offset: at(ENVELOPE.flap[1]), transform: "translateY(0px) perspective(900px) rotateX(180deg)", zIndex: 0, opacity: 1 },
+      { offset: at(awayFrom), transform: "translateY(0px) perspective(900px) rotateX(180deg)", zIndex: 0, opacity: 1, easing: "ease-in" },
+      { offset: at(awayFrom + 200), transform: `${half} perspective(900px) rotateX(180deg)`, zIndex: 0, opacity: 0, easing: "ease-out" },
+      { offset: at(awayTo), transform: `${drop} perspective(900px) rotateX(180deg)`, zIndex: 0, opacity: 0 },
+      { offset: 1, transform: `${drop} perspective(900px) rotateX(180deg)`, zIndex: 0, opacity: 0 }]),
+    // The envelope is gone from in front of the card before it has grown much, so the guest's name never shows through it.
+    ...[back, front].flatMap((part) => play(part, [{ offset: 0, transform: "translateY(0px)", opacity: 1 },
+      { offset: at(awayFrom), transform: "translateY(0px)", opacity: 1, easing: "ease-in" }, { offset: at(awayFrom + 200), transform: half, opacity: 0, easing: "ease-out" },
+      { offset: at(awayTo), transform: drop, opacity: 0 }, { offset: 1, transform: drop, opacity: 0 }]))
+  ];
 }
 
 // A heading word too long for the card's width (a long name, a capitals design, a wide face) is drawn smaller until it

@@ -242,11 +242,15 @@ export function privacySentence(settings, language = "en") {
   return `<p class="ww-form-check-privacy">${words[String(language || "").toLowerCase().slice(0, 2)] || words.en}</p>`;
 }
 
-export function withManagedFormCheck(response, env, request = null) {
+// options.productForm: the action of a form the store's script draws on a product page after the page has loaded
+// ("stock_alert", a shop's "Email me when it's back"). The page then carries the fields a form of that action holds,
+// in a <template> after the product for the script to put in its form, and the loader.
+export function withManagedFormCheck(response, env, request = null, options = {}) {
   const settings = formCheckSettings(env);
   if (!settings || settings.incomplete
     || !(response.headers.get("content-type") || "").includes("text/html") || !response.ok) return response;
-  const state = { hasManagedForm: false, widgets: 0, language: "en", named: false, mains: 0 };
+  const state = { hasManagedForm: false, widgets: 0, language: "en", named: false, mains: 0, productForm: false };
+  const productForm = /^[a-z_]{1,40}$/.test(String(options?.productForm || "")) ? String(options.productForm) : "";
   let privacyPage = false;
   try { privacyPage = Boolean(request?.url) && PRIVACY_PATH.test(new URL(request.url).pathname); } catch { /* not a page address */ }
   const named = new RegExp(settings.provider === "recaptcha" ? "recaptcha" : "turnstile", "i");
@@ -280,6 +284,14 @@ export function withManagedFormCheck(response, env, request = null) {
         checkout.setAttribute("data-ww-recaptcha-sitekey", settings.siteKey);
         checkout.setAttribute("data-ww-recaptcha-kind", settings.kind);
         checkout.after(formCheckNotice(state.language), { html: true });
+      }
+    })
+    .on("[data-ww-product-detail],[data-ww-product-template]", {
+      element(product) {
+        if (!productForm || state.productForm) return;
+        state.productForm = true;
+        state.hasManagedForm = true;
+        product.after(`<template data-ww-form-check-fields="${attr(productForm)}">${formCheckFields(settings, productForm, state.language)}</template>`, { html: true });
       }
     })
     .on("body", {

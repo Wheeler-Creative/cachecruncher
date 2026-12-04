@@ -1,7 +1,8 @@
 /* The invitation card (public/ww-rsvp-card.js): its six designs, its openings and the canvas its effect falls on.
    Colours and type come in as custom properties on .wwc-stage (--wwc-paper, --wwc-ink, --wwc-accent, --wwc-envelope,
    --wwc-heading, --wwc-body). The card and whatever covers it share one grid cell, so the cover sits exactly over the
-   card and nothing jumps when it goes. Timings here match the lengths drawCard waits before calling onOpened. */
+   card and nothing jumps when it goes. Timings here match OPENING_MS in public/ww-rsvp-card.js, the lengths drawCard
+   waits before calling onOpened. */
 
 .wwc-stage { position: relative; isolation: isolate; color: var(--wwc-ink); font-family: var(--wwc-body); }
 /* The effect falls over the card (in front of it), and never takes a press. */
@@ -53,8 +54,9 @@
 .wwc-custom .wwc-empty { display: none !important; }
 .wwc-custom-more { padding: 22px 24px 28px; background: var(--wwc-paper); color: var(--wwc-ink); text-align: center; font-family: var(--wwc-body); }
 .wwc-custom-more > * { margin: 0 0 10px; }
-/* Its own motion waits until the card has opened, and stops six seconds after (the stage is then is-settled). */
-.wwc-stage:not(.is-open) .wwc-custom, .wwc-stage:not(.is-open) .wwc-custom *, .wwc-stage:not(.is-open) .wwc-custom *::before, .wwc-stage:not(.is-open) .wwc-custom *::after,
+/* Its own motion waits until the card shows in its opening (is-shown: at once, or as it comes out of the envelope), so it
+   plays while the card opens, and stops six seconds after (the stage is then is-settled). */
+.wwc-stage:not(.is-shown) .wwc-custom, .wwc-stage:not(.is-shown) .wwc-custom *, .wwc-stage:not(.is-shown) .wwc-custom *::before, .wwc-stage:not(.is-shown) .wwc-custom *::after,
 .wwc-stage.is-settled .wwc-custom, .wwc-stage.is-settled .wwc-custom *, .wwc-stage.is-settled .wwc-custom *::before, .wwc-stage.is-settled .wwc-custom *::after {
   animation-play-state: paused !important;
 }
@@ -107,13 +109,15 @@
 .wwc-design-blush .wwc-inner { border-radius: 10px; outline-offset: -6px; }
 
 /* ── Openings ──────────────────────────────────────────────────────────────────────────────────────────────────── */
-/* Envelope: the flap opens, a card rises out of it, the envelope falls away and the card itself comes forward. */
-.wwc-envelope { position: relative; align-self: start; width: min(100%, 460px); aspect-ratio: 1.5; container-type: inline-size; cursor: pointer; filter: drop-shadow(0 24px 26px rgba(0, 0, 0, .28)); }
+/* Envelope: the seal breaks, the flap opens, the card itself slides up out of it, the envelope drops away and the card
+   grows to its place, in a second and a half (played by playEnvelope in public/ww-rsvp-card.js). The closed envelope sits
+   in the middle of the card's own place, so nothing around it moves when it opens. Its parts are layers of the card's
+   stage, not of the envelope (which makes no layer of its own: no filter, no containment), so the card sits between the
+   envelope's back (0) and its front (2), and the opened flap (0) falls behind the card coming out. */
+.wwc-envelope { position: relative; align-self: center; width: min(100%, 460px); aspect-ratio: 1.5; cursor: pointer; }
 .wwc-envelope > div { position: absolute; border-radius: 6px; }
-.wwc-envelope-back { inset: 0; background: var(--wwc-envelope); }
-.wwc-peek { left: 7%; right: 7%; top: 7%; height: 86%; z-index: 1; display: grid; place-items: center; background: var(--wwc-paper); border: 1px solid var(--wwc-accent);
-  border-radius: 3px !important; font-family: var(--wwc-heading); font-size: clamp(22px, 6.6cqi, 30px); letter-spacing: .2em; color: var(--wwc-accent-text, var(--wwc-accent)); }
-.wwc-envelope-front { inset: 0; z-index: 2; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 11%;
+.wwc-envelope-back { inset: 0; z-index: 0; background: color-mix(in srgb, var(--wwc-envelope) 84%, #000); box-shadow: 0 24px 30px -12px rgba(0, 0, 0, .35), 0 2px 6px rgba(0, 0, 0, .12); }
+.wwc-envelope-front { inset: 0; z-index: 2; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 11%; container-type: inline-size;
   background: linear-gradient(160deg, color-mix(in srgb, var(--wwc-envelope) 92%, #fff), color-mix(in srgb, var(--wwc-envelope) 90%, #000));
   clip-path: polygon(0 0, 50% 54%, 100% 0, 100% 100%, 0 100%); }
 .wwc-envelope-name { margin: 0; max-width: 80%; font-family: var(--wwc-heading); font-size: clamp(18px, 5.2cqi, 24px); color: var(--wwc-envelope-ink, var(--wwc-ink)); text-align: center; line-height: 1.25; }
@@ -124,19 +128,13 @@
   background: radial-gradient(circle at 34% 30%, color-mix(in srgb, var(--wwc-accent) 65%, #fff), var(--wwc-accent) 55%, color-mix(in srgb, var(--wwc-accent) 60%, #000));
   box-shadow: 0 3px 8px rgba(0, 0, 0, .3), inset 0 0 0 3px color-mix(in srgb, var(--wwc-accent) 80%, #000); }
 .wwc-envelope-seal .wwc-seal-mark { font-size: 13px; letter-spacing: .04em; white-space: nowrap; }
-.wwc-open-envelope:not(.is-playing) .wwc-card { visibility: hidden; height: 0; padding: 0; }
-.wwc-open-envelope.is-playing .wwc-envelope-seal { animation: wwc-break .35s ease-in both; }
-.wwc-open-envelope.is-playing .wwc-flap { animation: wwc-flap .75s ease-in-out .2s both; }
-.wwc-open-envelope.is-playing .wwc-peek { animation: wwc-peek .95s cubic-bezier(.3, .7, .3, 1) .6s both; }
-.wwc-open-envelope.is-playing .wwc-envelope { animation: wwc-fall .7s ease-in 1.55s both; }
-.wwc-open-envelope.is-playing .wwc-card { animation: wwc-forward 1s cubic-bezier(.2, .7, .2, 1) 1.7s both; }
-@keyframes wwc-flap { 0% { transform: rotateX(0); z-index: 3; } 49% { z-index: 3; } 50% { z-index: 0; } 100% { transform: rotateX(180deg); z-index: 0; } }
-@keyframes wwc-peek { to { transform: translateY(-62%); } }
-@keyframes wwc-fall { to { opacity: 0; transform: translateY(40px) scale(.94); } }
-@keyframes wwc-forward { from { opacity: 0; transform: translateY(36px) scale(.96); } to { opacity: 1; transform: none; } }
+/* The card waits in its place, unseen, until it is opened; then it is moved from inside the envelope (transform-origin
+   at its corner, as playEnvelope measures it). */
+.wwc-open-envelope .wwc-card { z-index: 1; transform-origin: 0 0; }
+.wwc-open-envelope:not(.is-playing) .wwc-card { visibility: hidden; }
 
 /* Seal: a wax seal holds two halves shut; it breaks, and they fold away. */
-.wwc-cover { position: relative; align-self: stretch; width: min(100%, 560px); cursor: pointer; }
+.wwc-cover { position: relative; align-self: stretch; width: min(100%, 560px); cursor: pointer; perspective: 1200px; }
 .wwc-half { position: absolute; left: 0; right: 0; height: 50.5%; background: color-mix(in srgb, var(--wwc-envelope) 94%, #000);
   border: 1px solid color-mix(in srgb, var(--wwc-accent) 50%, transparent); box-sizing: border-box; backface-visibility: hidden; }
 .wwc-half-top { top: 0; transform-origin: top; border-radius: 4px 4px 0 0; box-shadow: 0 2px 6px rgba(0, 0, 0, .15); }
@@ -145,9 +143,9 @@
   background: radial-gradient(circle at 34% 30%, color-mix(in srgb, var(--wwc-accent) 65%, #fff), var(--wwc-accent) 55%, color-mix(in srgb, var(--wwc-accent) 60%, #000));
   box-shadow: 0 6px 16px rgba(0, 0, 0, .35), inset 0 0 0 5px color-mix(in srgb, var(--wwc-accent) 80%, #000); }
 .wwc-seal-mark { font-family: var(--wwc-heading); font-size: 22px; letter-spacing: .08em; color: color-mix(in srgb, var(--wwc-accent) 40%, #000); }
-.wwc-open-seal.is-playing .wwc-seal { animation: wwc-break .6s ease-in both; }
-.wwc-open-seal.is-playing .wwc-half-top { animation: wwc-fold-up 1.1s cubic-bezier(.5, 0, .3, 1) .5s both; }
-.wwc-open-seal.is-playing .wwc-half-bottom { animation: wwc-fold-down 1.1s cubic-bezier(.5, 0, .3, 1) .55s both; }
+.wwc-open-seal.is-playing .wwc-seal { animation: wwc-break .3s ease-in both; }
+.wwc-open-seal.is-playing .wwc-half-top { animation: wwc-fold-up .6s cubic-bezier(.5, 0, .3, 1) .15s both; }
+.wwc-open-seal.is-playing .wwc-half-bottom { animation: wwc-fold-down .6s cubic-bezier(.5, 0, .3, 1) .18s both; }
 @keyframes wwc-break { 30% { transform: translate(-50%, -50%) scale(1.12); } 100% { transform: translate(-50%, -50%) scale(.6) rotate(-24deg); opacity: 0; } }
 @keyframes wwc-fold-up { to { transform: rotateX(-110deg); opacity: 0; } }
 @keyframes wwc-fold-down { to { transform: rotateX(110deg); opacity: 0; } }
@@ -158,20 +156,36 @@
   background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--wwc-accent) 78%, #000) 0 12px, var(--wwc-accent) 12px 22px, color-mix(in srgb, var(--wwc-accent) 88%, #000) 22px 30px); }
 .wwc-curtain-left { left: 0; box-shadow: inset -12px 0 18px rgba(0, 0, 0, .25); }
 .wwc-curtain-right { right: 0; box-shadow: inset 12px 0 18px rgba(0, 0, 0, .25); }
-.wwc-open-curtain.is-playing .wwc-curtain-left { animation: wwc-part-left 1.9s cubic-bezier(.6, 0, .25, 1) .15s both; }
-.wwc-open-curtain.is-playing .wwc-curtain-right { animation: wwc-part-right 1.9s cubic-bezier(.6, 0, .25, 1) .15s both; }
+.wwc-open-curtain.is-playing .wwc-curtain-left { animation: wwc-part-left 1s cubic-bezier(.6, 0, .3, 1) .05s both; }
+.wwc-open-curtain.is-playing .wwc-curtain-right { animation: wwc-part-right 1s cubic-bezier(.6, 0, .3, 1) .05s both; }
 @keyframes wwc-part-left { to { transform: translateX(-104%) scaleX(.6); transform-origin: left; } }
 @keyframes wwc-part-right { to { transform: translateX(104%) scaleX(.6); transform-origin: right; } }
 
 /* Unfold and rise: the card itself moves. */
 .wwc-open-unfold:not(.is-playing) .wwc-card, .wwc-open-rise:not(.is-playing) .wwc-card { opacity: 0; }
-.wwc-open-unfold.is-playing .wwc-card { transform-origin: top; animation: wwc-unfold 1.4s cubic-bezier(.2, .75, .25, 1) both; }
-.wwc-open-rise.is-playing .wwc-card { animation: wwc-forward 1.2s cubic-bezier(.2, .7, .2, 1) both; }
+.wwc-open-unfold.is-playing .wwc-card { transform-origin: top; animation: wwc-unfold .75s cubic-bezier(.2, .75, .25, 1) both; }
+.wwc-open-rise.is-playing .wwc-card { animation: wwc-forward .65s cubic-bezier(.2, .7, .2, 1) both; }
+@keyframes wwc-forward { from { opacity: 0; transform: translateY(36px) scale(.96); } to { opacity: 1; transform: none; } }
 @keyframes wwc-unfold { from { opacity: .2; transform: rotateX(-86deg); } 60% { opacity: 1; } to { opacity: 1; transform: none; } }
+
+/* The designer's own opening and effect (ownLayer in public/ww-rsvp-card.js): layers it drew by the card's rules, each
+   exactly over the card (1cqi is 1% of the card's width). The opening's first frame covers the card until it is pressed,
+   and only the card; once it plays, what it draws may travel past the card's edges (the guest's page never scrolls
+   sideways). The effect shows once the card does. Each is gone when its time is up, and never takes a press as it plays. */
+.wwc-scene { position: relative; align-self: stretch; width: min(100%, 560px); z-index: 2; pointer-events: none; container-type: inline-size; }
+.wwc-scene > .wwc-layer { position: absolute; inset: 0; }
+.wwc-scene-opening { z-index: 3; }
+.wwc-stage:not(.is-playing) .wwc-scene-opening { pointer-events: auto; cursor: pointer; clip-path: inset(0); }
+.wwc-stage:not(.is-playing) .wwc-scene-opening *, .wwc-stage:not(.is-playing) .wwc-scene-opening *::before, .wwc-stage:not(.is-playing) .wwc-scene-opening *::after,
+.wwc-stage:not(.is-shown) .wwc-scene-effect *, .wwc-stage:not(.is-shown) .wwc-scene-effect *::before, .wwc-stage:not(.is-shown) .wwc-scene-effect *::after {
+  animation-play-state: paused !important;
+}
+.wwc-stage:not(.is-shown) .wwc-scene-effect { visibility: hidden; }
+.wwc-stage.is-open .wwc-scene-opening, .wwc-stage.is-effect-done .wwc-scene-effect, .wwc-stage.is-still .wwc-scene { display: none; }
 
 /* Opened, or still from the start: the card alone. */
 .wwc-stage.is-open .wwc-envelope, .wwc-stage.is-open .wwc-cover, .wwc-stage.is-still .wwc-envelope, .wwc-stage.is-still .wwc-cover { display: none; }
-.wwc-stage.is-still .wwc-card { animation: none; visibility: visible; height: auto; padding: 14px; opacity: 1; }
+.wwc-stage.is-still .wwc-card { animation: none; visibility: visible; opacity: 1; }
 
 @media (prefers-reduced-motion: reduce) {
   .wwc-stage *, .wwc-stage *::before, .wwc-stage *::after { animation-duration: .01ms !important; animation-delay: 0s !important; }

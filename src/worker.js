@@ -396,6 +396,9 @@ function storeNavigationSettings(snapshot) {
     // A gallery or catalog sells nothing, so it has no cart (storeMode in shop-policy.js).
     selling: storeMode(snapshot?.storeDisplay) === "shop",
     showCart: saved.showCart !== false && storeMode(snapshot?.storeDisplay) === "shop", cartLabel: String(saved.cartLabel || "Cart"), groups,
+    // Whether the cart opens beside the page or on its own page: the shop's setting, or "" to leave each cart link as
+    // the website was built (storeCartOpens in shop-policy.js; docs/commerce/store-browsing-extras.md).
+    cartOpens: storeCartOpens(snapshot?.storeDisplay, snapshot?.built),
     // A link of the website's own menu the store's drop-down hangs under, instead of a Store button (storeMenuAt in shop-policy.js).
     menuAt: typeof saved.menuAt === "string" && saved.menuAt.startsWith("/") && !saved.menuAt.startsWith("//") ? saved.menuAt : "",
     // Snapshots from before order history was opt-in say enabled without the owner choosing it.
@@ -431,7 +434,7 @@ function commerceNavigationMarkup({ itemClass = "", linkClass = "", wrap = false
   const classes = (extra) => [linkClass, extra].filter(Boolean).join(" ");
   const links = [];
   if (store && settings.showStore) links.push(storeLinkMarkup(settings, classes("ww-commerce-nav-link")));
-  if (cart && settings.showCart) links.push('<a class="' + classes("ww-commerce-nav-link ww-cart-nav") + '" href="/cart/" aria-label="View shopping cart" title="Shopping cart">'
+  if (cart && settings.showCart) links.push('<a class="' + classes("ww-commerce-nav-link ww-cart-nav") + '" href="/cart/"' + (settings.cartOpens === "drawer" ? ' data-ww-cart-drawer' : '') + ' aria-label="View shopping cart" title="Shopping cart">'
     + cartLinkContent(settings.cartLabel) + '</a>');
   if (!wrap) return links.join("");
   return links.map((link) => {
@@ -498,6 +501,9 @@ async function legacyaddCommerceNavigation(response, env) {
       const store = path === "/shop" || path.startsWith("/shop/"), cart = path === "/cart" || path.startsWith("/cart/");
       if (store) storeLinked = true;
       if (cart) cartLinked = true;
+      // The store's script opens the cart beside the page from a link marked for it, and adding a product opens it too.
+      if (cart && settings.cartOpens === "drawer") element.setAttribute("data-ww-cart-drawer", "");
+      else if (cart && settings.cartOpens === "page") element.removeAttribute("data-ww-cart-drawer");
       // Links the platform put in the menu at build time follow the owner's menu settings too.
       const classes = " " + String(element.getAttribute("class") || "") + " ";
       if (!classes.includes(" ww-commerce-nav-link ")) return;
@@ -689,6 +695,10 @@ function projectShopCatalog(snapshot, params) {
     };
   }
   if (category !== "*") rows = rows.filter((row) => categoriesOf(row).some((value) => route(value) === route(category)));
+  // The products a shopper looked at before (paths=<their pages' addresses>, newest first; docs/commerce/store-browsing-extras.md):
+  // those products and no others, in the order asked for, whether or not they can be bought now.
+  const viewed = params.has("paths") ? String(params.get("paths") || "").split(",").slice(0, 24).map(route) : null;
+  if (viewed) rows = rows.filter((row) => viewed.includes(route(row.sourcePath)));
   // A rolling window: only products whose order cutoff is the next one still open.
   let cutoffWindow = null;
   if (params.get("window") === "next-cutoff") {
@@ -698,6 +708,10 @@ function projectShopCatalog(snapshot, params) {
     const first = rows[0]?.catalog?.orderCutoffAt || null;
     cutoffWindow = { name: "next-cutoff", cutoffAt: first };
   }
+  // What is on sale now (sale=1): the Sale link's list. How many products are, before that filter, tells the filter
+  // bar whether to offer it.
+  const onSaleCount = new Set(rows.filter((row) => row.onSale).map((row) => row.sourceKey || row.id)).size;
+  if (params.get("sale") === "1") rows = rows.filter((row) => row.onSale);
   const query = String(params.get("q") || "").trim().toLowerCase().slice(0, 200);
   if (query) rows = rows.filter((row) => [row.title, row.description, row.sku, row.catalog?.brand, ...(row.catalog?.tags || [])].join(" ").toLowerCase().includes(query));
   // Cross-category variant choices (meal preparation, clothing size, etc.)
@@ -747,6 +761,7 @@ function projectShopCatalog(snapshot, params) {
     : Math.min(...group.map((row) => { const at = Date.parse(row.catalog?.orderCutoffAt || ""); return at > Date.now() ? at : Infinity; }));
   const ranks = suggestionRank ? new Map(entries.map((group) => [group, suggestionRank(group)])) : null;
   entries.sort((a, b) => {
+    if (viewed) return viewed.indexOf(route(a[0].sourcePath)) - viewed.indexOf(route(b[0].sourcePath));
     if (ranks) {
       const left = ranks.get(a), right = ranks.get(b);
       if (left.pick !== right.pick) return left.pick < right.pick ? -1 : 1;
@@ -814,6 +829,7 @@ function projectShopCatalog(snapshot, params) {
   return { ...result(selected), pagination: { page, pageSize, pages, total }, ...(cutoffWindow ? { cutoffWindow } : {}), facets: {
     categories: [...categories.values()].sort((a, b) => a.label.localeCompare(b.label)),
     ...(cutoffDates.length ? { cutoffDates } : {}),
+    ...(onSaleCount ? { onSale: onSaleCount } : {}),
     attributes: Object.fromEntries([...attributes].sort(([a], [b]) => a.localeCompare(b)).map(([name, values]) => [name, [...values].sort()]))
   } };
 }
@@ -1246,7 +1262,10 @@ async function finishCommercePage(composed, env, url) {
   const response = new Response(navigated.body, navigated);
   response.headers.set("cache-control", "no-store");
   response.headers.append("Link", "<" + url.origin + url.pathname + ">; rel=canonical");
-  return withManagedFormCheck(response, env);
+  // A shop that offers "Email me when it's back" (stockAlerts in its published settings) draws that form on its product
+  // pages, so they carry the form check's fields for it (productForm in scripts/form-check-rewriter.js).
+  const stockAlerts = typeof commerceSnapshotCache !== "undefined" && commerceSnapshotCache.raw && commerceSnapshotCache.raw.stockAlerts === true;
+  return withManagedFormCheck(response, env, null, { productForm: stockAlerts ? "stock_alert" : "" });
 }
 
 async function serveManagedEventPage(env, url, route) {
@@ -1353,10 +1372,13 @@ async function serveCommerceProductPage(request, env, pathname) {
   // docs/commerce/product-suggestions.md): after the reviews, wearing the copied shop's own cards where it kept them.
   const suggested = storeSuggestions(snapshot.storeDisplay, snapshot.built).product
     ? '<section class="ww-store-suggestions" data-ww-suggestions="product"' + (themed && STORE_SHOP_THEME?.cards ? ' data-ww-product-cards' : '') + ' hidden></section>' : "";
+  // And where it lists the products this shopper looked at before (storeBrowsing; docs/commerce/store-browsing-extras.md).
+  const viewedBefore = storeBrowsing(snapshot.storeDisplay, snapshot.built).recentlyViewed
+    ? '<section class="ww-store-suggestions" data-ww-recently-viewed' + (themed && STORE_SHOP_THEME?.cards ? ' data-ww-product-cards' : '') + ' hidden></section>' : "";
   // What the store says beyond the theme's section (where the shop is, the product's facts, reviews, suggestions,
   // policies) follows it, in one box at the store's width.
   const after = themed ? (inStore && snapshot.inStoreNote ? '<p class="ww-store-status" role="status">' + status + '</p>' : "")
-    + publicationMarkup + storeReviewsMarkup(reviews) + suggested + storePolicyLinks(snapshot, "product") : "";
+    + publicationMarkup + storeReviewsMarkup(reviews) + suggested + viewedBefore + storePolicyLinks(snapshot, "product") : "";
   // A copied product's description as its owner formatted it, while its words are the ones it came with.
   const formattedDescription = themed ? "" : productDescriptionHtml(product.description, product.catalog?.richDescription);
   const main = themed ? themed + (after ? '<div class="ww-store-after">' + after + '</div>' : "")
@@ -1368,7 +1390,7 @@ async function serveCommerceProductPage(request, env, pathname) {
       : '<p class="ww-store-description">' + escapeStoreHtml(product.description) + '</p>')
     + (image ? '<img class="ww-store-image" src="' + escapeStoreHtml(image) + '" alt="' + escapeStoreHtml(product.title) + '" loading="eager">' : '')
     + (product.catalog?.releaseAt ? '<p>Expected release: <time datetime="' + escapeStoreHtml(product.catalog.releaseAt) + '">' + escapeStoreHtml(product.catalog.releaseDate || product.catalog.releaseAt.slice(0, 10)) + '</time></p>' : '')
-    + publicationMarkup + (mode === "shop" ? '<p role="status" aria-live="polite">' + status + '</p>' : '') + '</article>' + storeReviewsMarkup(reviews) + suggested + storePolicyLinks(snapshot, "product")
+    + publicationMarkup + (mode === "shop" ? '<p role="status" aria-live="polite">' + status + '</p>' : '') + '</article>' + storeReviewsMarkup(reviews) + suggested + viewedBefore + storePolicyLinks(snapshot, "product")
     + '<script type="application/ld+json">' + JSON.stringify(schema).replace(/</g, "\\u003c") + '</script>';
   // The owner's search title and description (catalog.search) when set, from whichever option of the product has them
   // (Shopify's export gives them on its first row only); the website's name follows a search title that does not already
@@ -1385,16 +1407,26 @@ async function serveCommerceProductPage(request, env, pathname) {
 }
 
 // A product's reviews file, reviews/<file>.json beside the shop's other files: its newest published reviews (up to 100),
-// their count and average. Read only for a product whose list row says it has reviews.
+// their count and average, and its answered questions. Read only for a product whose list row says it has either. With
+// it, whether a visitor may write a review or ask a question from this page (storeReviewForms in shop-policy.js: the
+// owner's choice, else what the shop was built with); a page that takes them shows its section before it has any.
 async function readProductReviews(env, product) {
   const rating = product && product.rating;
-  if (!rating || !(Number(rating.count) > 0) || !/^[0-9a-f]{1,16}$/.test(String(rating.file || "")) || !env.MEDIA) return null;
-  const object = await env.MEDIA.get(STORE_FILES_PREFIX + "reviews/" + rating.file + ".json").catch(() => null);
-  if (!object) return null;
-  try {
-    const file = JSON.parse(await object.text());
-    return Array.isArray(file.reviews) && file.reviews.length ? file : null;
-  } catch { return null; }
+  const store = commerceSnapshotCache.raw || {};
+  const forms = typeof storeReviewForms === "function" ? storeReviewForms(store.reviewForms, store.built) : { write: false, questions: false };
+  const page = String((product && product.sourcePath) || "");
+  const path = !page.startsWith("/") || page.startsWith("//") ? "" : page.endsWith("/") ? page : page + "/";
+  let file = null;
+  if (rating && (Number(rating.count) > 0 || Number(rating.questions) > 0) && /^[0-9a-f]{1,16}$/.test(String(rating.file || "")) && env.MEDIA) {
+    const object = await env.MEDIA.get(STORE_FILES_PREFIX + "reviews/" + rating.file + ".json").catch(() => null);
+    try { file = object ? JSON.parse(await object.text()) : null; } catch { file = null; }
+  }
+  const reviews = file && Array.isArray(file.reviews) ? file.reviews : [];
+  // Answered questions only (the platform writes no other), each with its answer.
+  const questions = (file && Array.isArray(file.questions) ? file.questions : []).filter((entry) => entry && entry.question && entry.answer);
+  const write = forms.write && Boolean(path), ask = forms.questions && Boolean(path);
+  if (!reviews.length && !questions.length && !write && !ask) return null;
+  return { count: reviews.length ? Number(file.count) || reviews.length : 0, average: reviews.length ? Number(file.average) || 0 : 0, reviews, questions, path, write, ask };
 }
 
 function reviewDay(value) {
@@ -1407,9 +1439,27 @@ const REVIEWS_SHOWN_FIRST = 10;
 // click away). A reviewer rewarded for the review is said to be, and the shop's reply follows the review it answers.
 function storeReviewsMarkup(file) {
   if (!file) return "";
+  // "Write a review" opens the website's own review form for this product (/order-review/?product=<this page>).
+  const write = file.write ? '<p class="ww-store-review-write"><a href="/order-review/?product=' + encodeURIComponent(file.path) + '" rel="nofollow">Write a review</a></p>' : "";
+  const paragraphs = (text) => escapeStoreHtml(text).split(/\n{2,}/).map((part) => '<p>' + part.replace(/\n/g, "<br>") + '</p>').join("");
+  // Questions, under the reviews: each answered question with the shop's answer, newest first, and "Ask a question"
+  // (/order-review/?ask=<this page>). A question shows only once answered. Nothing is added to the page's structured data.
+  const asked = file.questions || [];
+  const oneQuestion = (entry) => '<li class="ww-store-review"><div class="ww-store-question">' + paragraphs(entry.question) + '</div>'
+    + '<p class="ww-store-review-meta">Asked by ' + escapeStoreHtml(String(entry.name || "").trim() || "a shopper")
+    + (entry.asked ? ' · <time datetime="' + escapeStoreHtml(String(entry.asked).slice(0, 10)) + '">' + escapeStoreHtml(reviewDay(entry.asked)) + '</time>' : '') + '</p>'
+    + '<div class="ww-store-review-reply"><p><strong>Answer from ' + escapeStoreHtml(STORE_SITE_NAME || "the shop") + '</strong></p>' + paragraphs(entry.answer) + '</div></li>';
+  const questions = !asked.length && !file.ask ? "" : '<section class="ww-store-reviews ww-store-questions" id="questions" aria-labelledby="ww-store-questions-title"><h2 id="ww-store-questions-title">Questions</h2>'
+    + (asked.length ? '' : '<p class="ww-store-review-summary">No questions yet.</p>')
+    + (file.ask ? '<p class="ww-store-review-write"><a href="/order-review/?ask=' + encodeURIComponent(file.path) + '" rel="nofollow">Ask a question</a></p>' : '')
+    + (asked.length ? '<ol class="ww-store-review-list">' + asked.slice(0, REVIEWS_SHOWN_FIRST).map(oneQuestion).join("") + '</ol>' : '')
+    + (asked.length > REVIEWS_SHOWN_FIRST ? '<details class="ww-store-reviews-more"><summary>Show ' + (asked.length - REVIEWS_SHOWN_FIRST) + ' more ' + (asked.length - REVIEWS_SHOWN_FIRST === 1 ? 'question' : 'questions')
+      + '</summary><ol class="ww-store-review-list">' + asked.slice(REVIEWS_SHOWN_FIRST).map(oneQuestion).join("") + '</ol></details>' : '')
+    + '</section>';
+  if (!file.reviews.length) return (file.write ? '<section class="ww-store-reviews" id="reviews" aria-labelledby="ww-store-reviews-title"><h2 id="ww-store-reviews-title">Customer reviews</h2>'
+    + '<p class="ww-store-review-summary">No reviews yet. Be the first to review this.</p>' + write + '</section>' : '') + questions;
   const count = Number(file.count) || file.reviews.length;
   const average = Math.round((Number(file.average) || 0) * 10) / 10;
-  const paragraphs = (text) => escapeStoreHtml(text).split(/\n{2,}/).map((part) => '<p>' + part.replace(/\n/g, "<br>") + '</p>').join("");
   const one = (review) => {
     const name = String(review.name || "").trim() || "A customer";
     const photos = (Array.isArray(review.photos) ? review.photos : []).filter((url) => typeof url === "string" && url.startsWith("/") && !url.startsWith("//"));
@@ -1429,17 +1479,17 @@ function storeReviewsMarkup(file) {
   };
   const first = file.reviews.slice(0, REVIEWS_SHOWN_FIRST), rest = file.reviews.slice(REVIEWS_SHOWN_FIRST);
   return '<section class="ww-store-reviews" id="reviews" aria-labelledby="ww-store-reviews-title"><h2 id="ww-store-reviews-title">Customer reviews</h2>'
-    + '<p class="ww-store-review-summary">' + storeStars(average) + '<span>' + average.toFixed(1) + ' out of 5</span><span>' + count + (count === 1 ? ' review' : ' reviews') + '</span></p>'
+    + '<p class="ww-store-review-summary">' + storeStars(average) + '<span>' + average.toFixed(1) + ' out of 5</span><span>' + count + (count === 1 ? ' review' : ' reviews') + '</span></p>' + write
     + '<ol class="ww-store-review-list">' + first.map(one).join("") + '</ol>'
     + (rest.length ? '<details class="ww-store-reviews-more"><summary>Show ' + rest.length + ' more ' + (rest.length === 1 ? 'review' : 'reviews') + '</summary><ol class="ww-store-review-list">' + rest.map(one).join("") + '</ol></details>' : '')
     + (count > file.reviews.length ? '<p>Showing the ' + file.reviews.length + ' most recent of ' + count + ' reviews.</p>' : '')
-    + '</section>';
+    + '</section>' + questions;
 }
 
 // The reviews in the Product's structured data: the average of all of them, and the newest ten that name their writer
 // (Google asks for a reviewer's real name).
 function productReviewSchema(file) {
-  if (!file) return {};
+  if (!file || !file.reviews.length) return {};
   const count = Number(file.count) || file.reviews.length;
   const ratingOf = (value) => ({ "@type": "Rating", ratingValue: value, bestRating: 5, worstRating: 1 });
   const named = file.reviews.filter((review) => String(review.name || "").trim()).slice(0, REVIEWS_SHOWN_FIRST);
@@ -1816,6 +1866,36 @@ async function handleStoreCartSaved(request, env) {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0" },
     body: JSON.stringify({ siteId: CONTACT_SITE_ID, token, stop: parsed.body.stop === true })
+  });
+  return new Response(response.body, {
+    status: response.status,
+    headers: { "content-type": response.headers.get("content-type") || "application/json; charset=utf-8", "cache-control": "no-store" }
+  });
+}
+
+// "Email me when it's back" on a sold-out product (docs/commerce/back-in-stock-emails.md on the platform): the option
+// and the address alone are passed to the platform, for this website, once the limits and the form's check have passed.
+async function handleStoreStockAlert(request, env) {
+  if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
+  const parsed = await contactBody(request);
+  const body = parsed.body && typeof parsed.body === "object" && !Array.isArray(parsed.body) ? parsed.body : {};
+  const productId = String(body.productId || ""), email = String(body.email || "").trim().toLowerCase();
+  if (parsed.rawBytes > 8192 || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(productId)) return Response.json({ error: "This product can't be found." }, { status: 400 });
+  if (email.length > 320 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return Response.json({ error: "Enter your email address." }, { status: 400 });
+  // A field no person sees or fills: answered like a request that was kept, and nothing is.
+  if (String(body.website || "").trim()) return Response.json({ ok: true });
+  if (!env.CONTACT_ACTOR_RATE || !env.CONTACT_SITE_RATE) return Response.json({ error: "This is temporarily unavailable. Please try again later." }, { status: 503 });
+  const limits = await Promise.all([
+    env.CONTACT_ACTOR_RATE.limit({ key: "stock-alert-ip:" + (request.headers.get("cf-connecting-ip") || "unknown") }),
+    env.CONTACT_SITE_RATE.limit({ key: "stock-alert-site:" + CONTACT_SITE_ID })
+  ]);
+  if (limits.some((limit) => !limit.success)) return Response.json({ error: "Please wait a moment and try again." }, { status: 429 });
+  const formCheck = await managedFormCheck(body, env, request, "stock_alert");
+  if (formCheck) return Response.json({ error: formCheck.message }, { status: formCheck.status });
+  const response = await fetch(COMMERCE_PLATFORM_ORIGIN + "/api/site-stock-alert", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0" },
+    body: JSON.stringify({ siteId: CONTACT_SITE_ID, productId, email })
   });
   return new Response(response.body, {
     status: response.status,
@@ -2254,52 +2334,121 @@ const { serveShippingPlanPage, proxyShippingPlan, shippingPlanSession } = (funct
   }
   return { serveShippingPlanPage, proxyShippingPlan, shippingPlanSession };
 })({ readCommerceSnapshot, escapeStoreHtml, siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN });
-const { serveReviewPage, proxyReview } = (function createReviewRuntime({ escapeStoreHtml, siteId, siteName, platformOrigin }) {
+const { serveReviewPage, proxyReview } = (function createReviewRuntime({ escapeStoreHtml, siteId, siteName, platformOrigin, formCheck }) {
   // no-transform: Cloudflare adds nothing to these answers either (its analytics beacon, which the page's policy refuses).
   const privateHeaders = { "cache-control": "no-store, no-transform", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow", "x-content-type-options": "nosniff" };
   // Product pictures may be the website's own or at the address the shop's products were brought from.
-  const pagePolicy = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self' data:; img-src 'self' https: data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+  const policy = (scripts, frames, connects) => "default-src 'none'; script-src 'self'" + scripts + "; style-src 'self'; font-src 'self' data:; img-src 'self' https: data:; connect-src 'self'" + connects
+    + (frames ? "; frame-src" + frames : "") + "; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+  // A page opened from an emailed link carries that link's key: nothing but the website's own files runs on it.
+  const linkPolicy = policy("", "", "");
+  // A form anyone can open carries no key, and its bot check needs the checker's own script and frame (Google's
+  // reCAPTCHA or Cloudflare's Turnstile, whichever this website's forms use).
+  const formPolicy = policy(" https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/ https://challenges.cloudflare.com",
+    " https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/ https://challenges.cloudflare.com", " https://www.google.com/recaptcha/");
+  const TITLES = { write: "Write a review", ask: "Ask a question", link: "Review your order" };
   async function serveReviewPage(request) {
     if (!["GET", "HEAD"].includes(request.method)) return new Response("Method not allowed", { status: 405, headers: privateHeaders });
-    const html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Review your order | ' + escapeStoreHtml(siteName)
+    const asked = new URL(request.url).searchParams;
+    const view = asked.has("product") ? "write" : asked.has("ask") ? "ask" : "link";
+    const html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + TITLES[view] + ' | ' + escapeStoreHtml(siteName)
       + '</title><meta name="robots" content="noindex,nofollow"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/order-review.css"><script src="/order-review.js" defer></script></head><body class="ww-review-page"><header class="ww-review-header"><a href="/">'
-      + escapeStoreHtml(siteName) + '</a><a href="/shop/">Store</a></header><main class="ww-review" data-ww-review><h1>Review your order</h1><p role="status">Loading...</p><noscript>JavaScript is required to write a review.</noscript></main></body></html>';
-    return new Response(request.method === "HEAD" ? null : html, { headers: { ...privateHeaders, "content-type": "text/html; charset=utf-8", "content-security-policy": pagePolicy } });
+      + escapeStoreHtml(siteName) + '</a><a href="/shop/">Store</a></header><main class="ww-review" data-ww-review data-ww-review-forms="1"><h1>' + TITLES[view] + '</h1><p role="status">Loading...</p><noscript>JavaScript is required to write a review.</noscript></main></body></html>';
+    return new Response(request.method === "HEAD" ? null : html, { headers: { ...privateHeaders, "content-type": "text/html; charset=utf-8", "content-security-policy": view === "link" ? linkPolicy : formPolicy } });
   }
+  const refuse = (error, status) => Response.json({ error }, { status, headers: privateHeaders });
+  const text = (value, most) => typeof value === "string" ? value.slice(0, most) : "";
+  // The whole body, or null once it is past the most this call may carry.
+  async function readBytes(request, most) {
+    const reader = request.body?.getReader(), chunks = []; let size = 0;
+    if (!reader) return new Uint8Array(0);
+    while (true) {
+      const { done, value } = await reader.read(); if (done) break;
+      size += value.byteLength; if (size > most) { await reader.cancel().catch(() => {}); return null; }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(size); let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    return bytes;
+  }
+  const limited = async (request, env, key) => (await Promise.all([
+    env.CONTACT_ACTOR_RATE.limit({ key: key + ":" + (request.headers.get("cf-connecting-ip") || "unknown") }),
+    env.CONTACT_SITE_RATE.limit({ key: key + ":" + siteId })
+  ])).some(limit => !limit.success);
+  // The platform's answer, never a redirect: a redirect is refused, not followed, so a link's token never travels to a
+  // second address.
+  async function platform(path, init) {
+    const upstream = await fetch(platformOrigin + path, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(20000), ...init,
+      headers: { accept: "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0", ...init.headers } });
+    if (upstream.type === "opaqueredirect" || (upstream.status >= 300 && upstream.status < 400)) { await upstream.body?.cancel().catch(() => {}); throw new Error("redirect"); }
+    return upstream;
+  }
+  const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"], PHOTO_BYTES = 8 * 1024 * 1024;
+  // The calls with an emailed link's token, and the calls of the form anyone can open.
+  const LINK_ACTIONS = ["load", "save", "stop", "pending", "confirm"], FORM_ACTIONS = ["product", "submit", "ask"];
   async function proxyReview(request, env) {
     const url = new URL(request.url), action = url.pathname.split("/").filter(Boolean).at(-1);
-    if (!["load", "save", "stop"].includes(action) || request.method !== "POST") return Response.json({ error: "Method not allowed." }, { status: 405, headers: privateHeaders });
-    if (request.headers.get("origin") !== url.origin || !/^application\/json(?:;|$)/i.test(request.headers.get("content-type") || "")) return Response.json({ error: "Use this website to write your review." }, { status: 403, headers: privateHeaders });
-    if (!env.CONTACT_ACTOR_RATE || !env.CONTACT_SITE_RATE) return Response.json({ error: "Reviews can't be written just now." }, { status: 503, headers: privateHeaders });
-    const limits = await Promise.all([
-      env.CONTACT_ACTOR_RATE.limit({ key: "order-review:" + (request.headers.get("cf-connecting-ip") || "unknown") }),
-      env.CONTACT_SITE_RATE.limit({ key: "order-review:" + siteId })
-    ]);
-    if (limits.some(limit => !limit.success)) return Response.json({ error: "Please wait a moment and try again." }, { status: 429, headers: privateHeaders });
-    let body;
-    const reader = request.body?.getReader(), chunks = []; let size = 0;
-    if (!reader) return Response.json({ error: "Missing request." }, { status: 400, headers: privateHeaders });
+    if (![...LINK_ACTIONS, ...FORM_ACTIONS, "photo"].includes(action) || request.method !== "POST") return refuse("Method not allowed.", 405);
+    const type = (request.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    // From this website's own page only, as JSON (or a photo as its own type), which a form on another site can't send.
+    if (request.headers.get("origin") !== url.origin || (action === "photo" ? !PHOTO_TYPES.includes(type) : type !== "application/json")) return refuse("Use this website to write your review.", 403);
+    if (!env.CONTACT_ACTOR_RATE || !env.CONTACT_SITE_RATE) return refuse("Reviews can't be written just now.", 503);
+    if (await limited(request, env, action === "photo" ? "order-review-photo" : "order-review")) return refuse("Please wait a moment and try again.", 429);
+    const unavailable = () => refuse("Reviews can't be written just now. Please try again in a minute.", 503);
+
+    // A buyer's photo for their review: the bytes themselves, with the link's token beside them.
+    if (action === "photo") {
+      if (Number(request.headers.get("content-length") || 0) > PHOTO_BYTES) return refuse("A photo can be up to 8 MB.", 413);
+      const bytes = await readBytes(request, PHOTO_BYTES).catch(() => null);
+      if (!bytes) return refuse("A photo can be up to 8 MB.", 413);
+      if (!bytes.byteLength) return refuse("Choose a photo.", 400);
+      try {
+        const upstream = await platform("/api/site-review-photo", { body: bytes, signal: AbortSignal.timeout(45000), headers: { "content-type": type, "x-ww-site": siteId,
+          "x-ww-review-token": text(request.headers.get("x-review-token"), 64), "x-ww-review-product": text(request.headers.get("x-review-product"), 2000) } });
+        return new Response(upstream.body, { status: upstream.status, headers: { ...privateHeaders, "content-type": "application/json; charset=utf-8" } });
+      } catch { return unavailable(); }
+    }
+
+    let parsed;
     try {
-      while (true) {
-        const { done, value } = await reader.read(); if (done) break;
-        size += value.byteLength; if (size > 65536) { await reader.cancel(); return Response.json({ error: "Your review is too long." }, { status: 413, headers: privateHeaders }); }
-        chunks.push(value);
+      const bytes = await readBytes(request, 65536);
+      if (!bytes) return refuse("Your review is too long.", 413);
+      if (!bytes.byteLength) return refuse("Missing request.", 400);
+      parsed = JSON.parse(new TextDecoder().decode(bytes));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+    } catch { return refuse("Invalid request.", 400); }
+    // Only what each form sends; the website's own id, never one the page names.
+    const body = { siteId, action };
+    if (LINK_ACTIONS.includes(action)) {
+      body.token = String(parsed.token || "").slice(0, 64);
+      if (action === "save") { body.reviews = parsed.reviews; body.name = parsed.name; }
+    } else {
+      body.product = text(parsed.product, 2000);
+      if (action !== "product") {
+        // A field people never see: something that fills it in is answered as if its review had been taken.
+        if (String(parsed.website || "").trim()) return Response.json({ sent: true }, { headers: privateHeaders });
+        // The website's own form check (scripts/form-check-rewriter.js), as its contact form and checkout are held to.
+        const check = formCheck ? await formCheck.verify(formCheck.take(parsed), env, request, action === "ask" ? "question" : "review") : null;
+        if (check?.status) return refuse(check.message, check.status);
+        body.name = text(parsed.name, 200); body.email = text(parsed.email, 320);
+        if (action === "ask") body.question = text(parsed.question, 4000);
+        else { body.rating = parsed.rating; body.title = text(parsed.title, 600); body.body = text(parsed.body, 20000); }
       }
-      const bytes = new Uint8Array(size); let offset = 0;
-      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-      const parsed = JSON.parse(new TextDecoder().decode(bytes));
-      // Only what the form sends; the website's own id, never one the page names.
-      body = { siteId, action, token: String(parsed.token || "").slice(0, 64), ...(action === "save" ? { reviews: parsed.reviews, name: parsed.name } : {}) };
-    } catch { return Response.json({ error: "Invalid request." }, { status: 400, headers: privateHeaders }); }
+    }
     try {
-      const upstream = await fetch(platformOrigin + "/api/site-review", { method: "POST", redirect: "manual", headers: { accept: "application/json", "content-type": "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
-      // A redirect is refused, not followed, so the token never travels to a second address.
-      if (upstream.type === "opaqueredirect" || (upstream.status >= 300 && upstream.status < 400)) { await upstream.body?.cancel().catch(() => {}); throw new Error("redirect"); }
+      const upstream = await platform("/api/site-review", { body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+      if (action === "product" && upstream.ok) {
+        // The form is told which check this website's forms use, so it can ask for a token before it sends.
+        const answer = await upstream.json();
+        const settings = formCheck ? formCheck.settings(env) : null;
+        return Response.json({ ...answer, check: settings && !settings.incomplete ? { provider: settings.provider, kind: settings.kind, key: settings.siteKey } : null }, { headers: privateHeaders });
+      }
       return new Response(upstream.body, { status: upstream.status, headers: { ...privateHeaders, "content-type": "application/json; charset=utf-8" } });
-    } catch { return Response.json({ error: "Reviews can't be written just now. Please try again in a minute." }, { status: 503, headers: privateHeaders }); }
+    } catch { return unavailable(); }
   }
   return { serveReviewPage, proxyReview };
-})({ escapeStoreHtml, siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN });
+})({ escapeStoreHtml, siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN,
+  formCheck: typeof verifyFormCheck === "function" && typeof formCheckSettings === "function" && typeof takeFormCheckToken === "function" ? { settings: formCheckSettings, verify: verifyFormCheck, take: takeFormCheckToken } : null });
 const { routeRsvp } = (function createRsvpRuntime({ siteId, siteName, platformOrigin, version = 1, assetsFromPlatform = false }) {
   const files = ["ww-rsvp.js", "ww-rsvp.css", "ww-rsvp-card.js", "ww-rsvp-card.css"];
   const privateHeaders = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow", "x-content-type-options": "nosniff" };
@@ -2579,6 +2728,7 @@ const siteRequestHandler = {
     if (url.pathname === "/api/checkout-coupon") return handleStoreCheckoutCoupon(request, env);
     if (url.pathname === "/api/order-paid") return handleStoreOrderPaid(request, env);
     if (url.pathname === "/api/cart-saved") return handleStoreCartSaved(request, env);
+    if (url.pathname === "/api/stock-alert") return handleStoreStockAlert(request, env);
     if (url.pathname === "/api/shipping-rates") return handleStoreShippingRates(request, env, url);
     if (url.pathname === "/api/checkout-shipping") return handleStoreCheckoutShipping(request, env, url);
     if (url.pathname.startsWith("/api/order-history/")) return proxyOrderHistory(request, env);
@@ -2793,6 +2943,24 @@ function storeSuggestions(display, shop) {
     return { heading: String(words[name] || from.heading || heading).slice(0, 80), limit: limit >= 1 && limit <= 12 ? limit : count };
   };
   return { product: place('product', 'You may also like', 4), cart: place('cart', 'You might also like', 3) };
+}
+function storeReviewForms(choice, shop) {
+  const own = choice && typeof choice === 'object' ? choice : {};
+  const built = shop && shop.reviews && typeof shop.reviews === 'object' ? shop.reviews : {};
+  const on = (name) => typeof own[name] === 'boolean' ? own[name] : built[name] === true;
+  return { write: on('write'), questions: on('questions') };
+}
+function storeBrowsing(display, shop) {
+  const built = shop && shop.browsing && typeof shop.browsing === 'object' ? shop.browsing : {};
+  const mode = display && display.mode;
+  const shown = (choice, was) => choice === 'on' || ((choice === undefined || choice === null || choice === 'site') && Boolean(was));
+  return { quickView: mode !== 'gallery' && shown(display && display.quickView, built.quickView),
+    recentlyViewed: mode !== 'gallery' && shown(display && display.recentlyViewed, built.recentlyViewed) };
+}
+function storeCartOpens(display, shop) {
+  const choice = display && display.cart;
+  if (choice === 'drawer' || choice === 'page') return choice;
+  return shop && shop.cartDrawer === true ? 'drawer' : '';
 }
 function freeShippingFrom(store) {
   if (!store) return 0;

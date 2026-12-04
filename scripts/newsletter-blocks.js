@@ -70,7 +70,15 @@ export function normalizePresentation(input, keys) {
       x: number(image.x, -4000, 4000), y: number(image.y, -4000, 4000),
       width: number(image.width, 0, 4000), height: number(image.height, 0, 4000), alt: oneLine(image.alt, 300)
     })).filter((image) => image.src),
-    artwork: cleanTarget(page.artwork) || ""
+    artwork: cleanTarget(page.artwork) || "",
+    // The PDF's links, where it drew them, with the words they cover. Only web, email and phone targets.
+    links: (Array.isArray(page.links) ? page.links : []).slice(0, 100).map((link) => ({
+      href: cleanTarget(link?.href) || "", x: number(link?.x, -4000, 4000), y: number(link?.y, -4000, 4000),
+      width: number(link?.width, 0, 4000), height: number(link?.height, 0, 4000), text: oneLine(link?.text, 200),
+      // Drawn as a button in the PDF: its colour and its words' colour, so a phone and the email show a button too.
+      ...(/^#[0-9a-f]{6}$/i.test(link?.button?.background) && /^#[0-9a-f]{6}$/i.test(link?.button?.colour)
+        ? { button: { background: link.button.background.toLowerCase(), colour: link.button.colour.toLowerCase() } } : {})
+    })).filter((link) => link.href && !link.href.startsWith("/") && link.width > 0 && link.height > 0)
   }));
   const fonts = (Array.isArray(input.fonts) ? input.fonts : []).slice(0, 60).map((font) => ({
     id: String(font.id || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80),

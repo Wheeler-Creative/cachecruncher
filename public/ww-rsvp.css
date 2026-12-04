@@ -3,13 +3,17 @@
    matches whichever design the host chose. Buttons are ink on paper's opposite, which the card already makes legible. */
 
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+/* The designer's own opening or effect may send something past the card and out of the window (a dancer, a bird): the
+   body cuts it at the window's edges, so the page never scrolls sideways. (The html's overflow is the window's own, which
+   leaves the body's to the body.) */
+html { -webkit-text-size-adjust: 100%; overflow-x: clip; }
 .wwr-body {
   /* The classic card's colours (cardLook of the classic design) until the household's card paints its own: the page that
      asks for a printed card's code has no card yet, and without these its code box had no edge or paper at all. */
   --wwc-paper: #fbf7ee; --wwc-ink: #2b2622; --wwc-accent: #b08d57; --wwc-accent-text: #846a41; --wwc-envelope: #efe6d4; --wwc-envelope-ink: #2b2622;
   --wwc-heading: Georgia, "Times New Roman", serif; --wwc-body: Georgia, "Times New Roman", serif;
   margin: 0; min-height: 100vh; color: var(--wwc-envelope-ink, var(--wwc-ink, #2b2622)); font-family: var(--wwc-body, Georgia, serif);
+  overflow-x: clip;
   background: color-mix(in srgb, var(--wwc-envelope, #e9dfcf) 55%, var(--wwc-paper, #fbf7ef));
 }
 .wwr { width: min(100%, 640px); margin: 0 auto; padding: clamp(20px, 6vw, 48px) 16px 64px; display: grid; gap: 24px; }
