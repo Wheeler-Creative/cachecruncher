@@ -1,5 +1,5 @@
 
-.ww-commerce-main{max-width:none!important;padding:2rem max(1.5rem,calc((100% - 1100px) / 2 + 1.5rem)) 3rem!important}
+.ww-commerce-main{box-sizing:border-box!important;max-width:none!important;padding:2rem max(1.5rem,calc((100% - 1100px) / 2 + 1.5rem)) 3rem!important}
 .ww-commerce-themed>.ww-store-after{box-sizing:border-box;max-width:1100px;margin:0 auto!important;padding:0 1.5rem 3rem}
 [data-ww-product-fit]{padding-top:0!important;padding-bottom:0!important;height:auto!important}[data-ww-product-fit]>img,[data-ww-product-fit]>picture>img{position:relative!important;inset:auto!important;display:block;width:auto!important;max-width:100%!important;height:auto!important;max-height:var(--ww-product-max-height,none);margin:0 auto}.ww-commerce-main h1{font-size:clamp(2rem,5vw,3.5rem);line-height:1.15;overflow-wrap:anywhere}
 
@@ -31,6 +31,8 @@
 .product-list-item .grid-image-cover{display:block!important}
 .product-list-item{opacity:1!important;transform:none!important}
 .page-section .ww-product-section{padding-inline:clamp(1rem,4vw,4rem)}
+main>.ww-product-section{box-sizing:border-box;width:100%;max-width:calc(1200px + 8rem);margin-inline:auto;padding-inline:clamp(1rem,4vw,4rem)}
+body.ww-header-overlay main>.ww-product-section:first-child,body.ww-header-overlay main>.ww-page-title+.ww-product-section,body.ww-header-overlay main>:is(article,div,section):not(:has(*))+.ww-product-section{padding-top:calc(var(--ww-header-height,6rem) + 1rem)}
 .ww-store-window{font-weight:600;margin-block:.25rem .75rem}.ww-store-card .ww-store-add{width:100%;margin-top:.4rem}.ww-store-card-status{min-height:1.2em;margin:.25rem 0;font-size:.9rem}
 .ww-store-image-link{display:block}.ww-store-title a{color:inherit;text-decoration:none}.ww-store-title a:hover,.ww-store-title a:focus-visible{text-decoration:underline}.ww-store-vendor{margin:.1rem 0;font-size:.9rem;opacity:.8}.ww-product-more{margin-block:.5rem 0}
 [data-ww-product-columns] .ww-store-grid:not(.is-row){grid-template-columns:repeat(var(--ww-store-columns),minmax(0,1fr))}@media(max-width:900px){[data-ww-product-columns] .ww-store-grid:not(.is-row){grid-template-columns:repeat(var(--ww-store-columns-md),minmax(0,1fr))}}@media(max-width:560px){[data-ww-product-columns] .ww-store-grid:not(.is-row){grid-template-columns:repeat(2,minmax(0,1fr))}}

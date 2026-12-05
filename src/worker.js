@@ -1,4 +1,4 @@
-import { evaluateSubmission, MAX_PAYLOAD_BYTES } from "../scripts/contact-form-lib.mjs";
+import { evaluateSubmission, FORM_ID_PATTERN, MAX_PAYLOAD_BYTES, readFormQuestions } from "../scripts/contact-form-lib.mjs";
 import { withSiteContent } from "../scripts/site-content-worker.js";
 import { formCheckCapabilities, formCheckFields, formCheckLoader, formCheckSettings, takeFormCheckToken, verifyFormCheck, withManagedFormCheck } from "../scripts/form-check-rewriter.js";
 import { siteRoutes } from "./site-routes.js";
@@ -1225,7 +1225,7 @@ async function commercePage(title, main, env, url, description = "", pageTitle =
           .replace(/<title\b[^>]*>[\s\S]*?<\/title>/i, "<title>" + escapeStoreHtml(fullTitle) + "</title>")
           .replace(/<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i, '<meta name="description" content="' + escapeStoreHtml(String(description || title).slice(0, 300)) + '">')
           .replace(/<main\b([^>]*)>[\s\S]*?<\/main>/i, (_, attributes) => "<main" + attributes + ">" + main + "</main>")
-          .replace(/(<body\b[^>]*\bclass=")([^"]*)"/i, (_, start, names) => start + names.split(/\s+/).filter((name) => name && name !== "ww-header-overlay").join(" ") + '"');
+          .replace(/(<body\b[^>]*\bclass=")([^"]*)"/i, (_, start, names) => start + storePageBodyClasses(names).join(" ") + '"');
         return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "Link": "<" + url.origin + url.pathname + ">; rel=canonical" } });
       }
       // Store pages are run by the shared behaviour runtime, whether or not the site's other pages load it.
@@ -1240,7 +1240,7 @@ async function commercePage(title, main, env, url, description = "", pageTitle =
         .on('script[src="/app.js"]', { element() { sharedRuntime = true; } })
         .on("body", { element(element) {
           const pageClasses = (options.bodyClasses || []).filter((name) => /^template-[\w-]+$/.test(name));
-          const homeClasses = String(element.getAttribute("class") || "").split(/\s+/).filter((name) => name && name !== "ww-header-overlay");
+          const homeClasses = storePageBodyClasses(element.getAttribute("class"));
           const classes = pageClasses.length ? homeClasses.filter((name) => !/^template-/.test(name)).concat(pageClasses) : homeClasses;
           if (classes.join(" ") !== String(element.getAttribute("class") || "").trim()) element.setAttribute("class", classes.join(" "));
           element.onEndTag((end) => { if (!sharedRuntime) end.before('<script src="/app.js" defer></script>', { html: true }); });
@@ -1250,6 +1250,16 @@ async function commercePage(title, main, env, url, description = "", pageTitle =
     }
   }
   return new Response("The shared site layout is temporarily unavailable.", { status: 503, headers: { "retry-after": "5" } });
+}
+
+// The home page's body classes a store page keeps. With the header over the hero go the home page's colours for it
+// (ww-header-look-N): white words for its dark first screen, unreadable on a pale store page (Roosevelt Library's
+// product pages, Dec 4 2026). The header is then drawn in its own colours, which read on its own surface. The looks'
+// own styles leave store pages out as well (headerLooksCss); this reaches a site whose styles predate that.
+function storePageBodyClasses(value) {
+  const names = String(value || "").split(/\s+/).filter(Boolean);
+  const overlay = names.includes("ww-header-overlay");
+  return names.filter((name) => name !== "ww-header-overlay" && !(overlay && /^ww-header-look-\d+$/.test(name)));
 }
 
 // What every store page gets on its way out, whichever page it was made from.
@@ -1322,6 +1332,48 @@ function namedDescription(title, description) {
   const words = String(description || "").replace(/\s+/g, " ").trim();
   if (!name || !words || words.toLowerCase().startsWith(name.toLowerCase())) return words;
   return name + (/[.!?:]$/.test(name) ? " " : ". ") + words;
+}
+
+// The addresses the store's product pages answer at: each one named when the website was built, and /products/<handle>/.
+function storeProductRoute(route) {
+  return COMMERCE_PRODUCT_PATHS.includes(route) || /^\/products\/[a-z0-9-]+\/$/i.test(route);
+}
+
+// A product of a copied Shopify shop also answered inside every collection that held it
+// (/collections/<collection>/products/<handle>), and search engines and bookmarks still hold those addresses. Here it
+// is one product with one page, so an old address of it is sent there for good. Which addresses are one product is
+// the builder's own rule, written in as the builder has it (scripts/migration/source-product-data-lib.mjs): a rule and
+// not the addresses each product was seen at, because a shop has more collections than a product remembers. Only
+// where that product's page answers, and never over a page this website has at the address itself.
+function sourceProductHandle(pathname) {
+  const match = String(pathname || "").match(/\/products\/([^/?#]+)\/?$/i);
+  if (!match) return "";
+  try { return decodeURIComponent(match[1]).toLowerCase(); } catch { return match[1].toLowerCase(); }
+}
+function canonicalProductPath(pathname) {
+  const path = String(pathname || "");
+  if (!sourceProductHandle(path)) return "";
+  const canonical = path.replace(/\/collections\/[^/]+(?=\/products\/[^/]+\/?$)/i, "");
+  return canonical.endsWith("/") ? canonical : `${canonical}/`;
+}
+async function oldProductAddress(env, url) {
+  const asked = url.pathname.endsWith("/") ? url.pathname : url.pathname + "/";
+  const own = canonicalProductPath(url.pathname);
+  if (!own || own === asked || !storeProductRoute(own)) return null;
+  const snapshot = await readCommerceSnapshot(env);
+  // A gallery's products have no pages, and a product its owner hid or that has run out its time is not in the list.
+  if (!snapshot?.enabled || storeMode(snapshot.storeDisplay) === "gallery") return null;
+  const sold = [...(snapshot.sourceProducts || []), ...(snapshot.products || [])].some((entry) => {
+    const sourcePath = String(entry.sourcePath || "");
+    return sourcePath && (sourcePath.endsWith("/") ? sourcePath : sourcePath + "/") === own;
+  });
+  if (!sold) return null;
+  // The website's own files come first, and only their plain "no such page" lets the address move: a page they have
+  // at it, with or without its closing slash, is theirs to answer.
+  const page = await env.ASSETS.fetch(new Request(new URL(asked, url)));
+  page.body?.cancel().catch(() => {});
+  if (page.status !== 404) return null;
+  return Response.redirect(new URL(own + url.search, url.origin).toString(), 301);
 }
 
 async function serveCommerceProductPage(request, env, pathname) {
@@ -1646,6 +1698,14 @@ async function designedShopPage(env, url, products, attributes) {
 async function notFoundPage(env, url, missing) {
   const page = await commercePage("Page not found", '<section class="ww-not-found"><h1>We can’t find that page</h1><p><a href="/">Go to the home page</a></p></section>', env, url);
   return page.ok ? new Response(page.body, { status: 404, headers: page.headers }) : missing;
+}
+
+// Who gets that page in place of a plain 404: a visitor asking for a page's address, whichever part of this server
+// found nothing there (the website's files, the store's collections, its products). A file's address, a link check's
+// HEAD and a 404 that is already a page keep the answer they have.
+async function missingPage(request, env, url, missing) {
+  const drawn = String(missing.headers.get("content-type") || "").includes("text/html");
+  return request.method === "GET" && !drawn && !/\.[a-z0-9]+$/i.test(url.pathname) ? notFoundPage(env, url, missing) : missing;
 }
 
 // A product with no picture yet: the same "No image" panel the store's own script draws.
@@ -2114,8 +2174,16 @@ async function handleContact(request, env, ctx) {
   if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
   const parsed = await contactBody(request);
   const formCheckToken = takeFormCheckToken(parsed.body);
+  // A form copied with its own questions names itself and its page; the questions are read from that page as this
+  // website serves it, never from what the visitor sent.
+  const questions = parsed.body && typeof parsed.body === "object" && Object.hasOwn(parsed.body, "form")
+    ? await copiedFormQuestions(env, request, parsed.body) : null;
+  if (questions === false) {
+    return contactResponse({ response: { ok: false, message: "This form could not be found. Reload the page and try again.", field: null }, status: 400 }, request, 400, env);
+  }
   const result = evaluateSubmission({
     ...parsed,
+    questions,
     ip: request.headers.get("cf-connecting-ip") || "unknown",
     salt: CONTACT_RATE_SALT,
     siteId: CONTACT_SITE_ID,
@@ -2165,6 +2233,32 @@ async function handleContact(request, env, ctx) {
       : deliverContactEmail(env, result.email)).catch(() => console.error(JSON.stringify({ event: "contact_delivery_failed" }))));
   }
   return contactResponse(result, request, result.status, env);
+}
+
+// The questions of a copied form (scripts/migration/source-form-lib.mjs), from the page that carries it: the form
+// names itself (form) and its page (page); the page is read from this website's own files. False when either is not one
+// this website has.
+async function copiedFormQuestions(env, request, body) {
+  const id = typeof body.form === "string" ? body.form : "";
+  const page = typeof body.page === "string" ? body.page : "";
+  if (!FORM_ID_PATTERN.test(id) || !/^[/][A-Za-z0-9._~%/-]{0,300}$/.test(page) || page.includes("..") || page.includes("//") || !env.ASSETS) return false;
+  let data = "";
+  try {
+    const response = await env.ASSETS.fetch(new Request(new URL(page, request.url), { headers: { accept: "text/html" } }));
+    if (!response.ok) return false;
+    await new HTMLRewriter().on('form[data-ww-form="' + id + '"]', {
+      element(element) { if (!data) data = element.getAttribute("data-ww-form-questions") || ""; }
+    }).transform(response).arrayBuffer();
+  } catch { return false; }
+  // HTMLRewriter gives an attribute as it is written in the page, its characters still escaped.
+  const named = { quot: '"', amp: "&", lt: "<", gt: ">", apos: "'", nbsp: " " };
+  const text = data.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (whole, name) => {
+    const key = name.toLowerCase();
+    if (key[0] !== "#") return Object.hasOwn(named, key) ? named[key] : whole;
+    const code = key[1] === "x" ? parseInt(key.slice(2), 16) : parseInt(key.slice(1), 10);
+    return code > 0 && code < 0x110000 ? String.fromCodePoint(code) : "";
+  });
+  return readFormQuestions(text) || false;
 }
 
 async function formTokenKey(token) {
@@ -2748,11 +2842,12 @@ const siteRequestHandler = {
     };
     if ((request.method === "GET" || request.method === "HEAD") && !url.pathname.startsWith("/images/")
       && !url.pathname.startsWith("/media/")) {
+      const movedProduct = await oldProductAddress(env, url);
+      if (movedProduct) return movedProduct;
       const collectionPage = await serveManagedShopCollection(request, env);
       if (collectionPage) return collectionPage;
       const productRoute = url.pathname.endsWith("/") ? url.pathname : url.pathname + "/";
-      const dynamicProductRoute = COMMERCE_PRODUCT_PATHS.includes(productRoute)
-        || /^\/products\/[a-z0-9-]+\/$/i.test(productRoute);
+      const dynamicProductRoute = storeProductRoute(productRoute);
       const commerceRoute = ["/shop", "/shop/", "/cart", "/cart/", "/checkout", "/checkout/",
         "/checkout/success", "/checkout/success/"].includes(url.pathname) || dynamicProductRoute;
       const policyRoute = url.pathname === "/policies" || url.pathname.startsWith("/policies/");
@@ -2761,7 +2856,7 @@ const siteRequestHandler = {
         const policyPage = await serveStorePolicy(request, env, url, commerceSnapshot);
         if (policyPage) return asAsked(policyPage);
       }
-      if (commerceSnapshot?.enabled && (commerceSnapshot.hiddenProductPaths || []).includes(productRoute)) return asAsked(new Response("Product not found", { status: 404 }));
+      if (commerceSnapshot?.enabled && (commerceSnapshot.hiddenProductPaths || []).includes(productRoute)) return asAsked(missingPage(request, env, url, new Response("Product not found", { status: 404 })));
       if (commerceRoute && commerceSnapshot?.enabled) {
         if (url.pathname === "/shop" || url.pathname === "/shop/") return asAsked(serveCommerceShop(env, url));
         if (url.pathname === "/cart" || url.pathname === "/cart/") return asAsked(serveCommerceCart(env, url));
@@ -2769,7 +2864,8 @@ const siteRequestHandler = {
         if (url.pathname === "/checkout/success" || url.pathname === "/checkout/success/") return asAsked(serveCommerceSuccess(env, url));
         if (dynamicProductRoute) {
           const productPage = await serveCommerceProductPage(request, env, productRoute);
-          if (productPage.status !== 404 || !PENDING_COLLECTION_SOURCES[productRoute]) return asAsked(productPage);
+          if (productPage.status !== 404) return asAsked(productPage);
+          if (!PENDING_COLLECTION_SOURCES[productRoute]) return asAsked(missingPage(request, env, url, productPage));
         }
       }
       const managedEvent = eventDetailRoutes(await readEventSnapshot(env))
@@ -2849,7 +2945,7 @@ const siteRequestHandler = {
       await addOrderHistoryNavigation(await addCommerceNavigation(await env.ASSETS.fetch(request), env), env), env, request
     );
     const type = response.headers.get("content-type") || "";
-    if (response.status === 404 && request.method === "GET" && !type.includes("text/html") && !/\.[a-z0-9]+$/i.test(url.pathname)) return notFoundPage(env, url, response);
+    if (response.status === 404) return missingPage(request, env, url, response);
     if (!type.includes("text/html") || !response.ok) return response;
     const canonical = new Response(response.body, response);
     canonical.headers.append("Link", `<${url.origin}${url.pathname}>; rel="canonical"`);
@@ -3126,7 +3222,7 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
   projectShopCatalog, shopCollectionIndex, shopMenuFilter, resolveShopCollection, legacycommerceRoutes,
   legacyaddCommerceNavigation, legacyaddCommerceRoutesToManifest, legacyaddCommerceRoutesToSitemap, storeBannerColorRules,
   freeShippingFrom, freeShippingMoney,
-  shopTheme = null, renderProductCardList = null
+  shopTheme = null, renderProductCardList = null, missingPage = null
 }) {
   // A page's menus and links count the shop's products many times over; each count is worked out once per published
   // shop. readCommerceSnapshot hands back the same object for a few seconds, so this lasts that long and no longer.
@@ -3136,6 +3232,16 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
     if (!entry) memo.set(snapshot, entry = new Map());
     if (!entry.has(key)) entry.set(key, make());
     return entry.get(key);
+  };
+  // Whether the website publishes its own page at an address. Its files are fixed for as long as this server runs, so
+  // each address is asked once.
+  const ownPages = new WeakMap();
+  const ownPage = (env, path) => {
+    if (!env?.ASSETS) return Promise.resolve(false);
+    let asked = ownPages.get(env.ASSETS);
+    if (!asked) ownPages.set(env.ASSETS, asked = new Map());
+    if (!asked.has(path)) asked.set(path, env.ASSETS.fetch(new Request(new URL(path, "https://site.invalid"))).then((response) => response.ok, () => false));
+    return asked.get(path);
   };
   const totalOf = (snapshot, params) => remembered(snapshot, "total " + params.toString(), () => projectShopCatalog(snapshot, params).pagination?.total);
   const indexOf = snapshot => remembered(snapshot, "index", () => shopCollectionIndex(snapshot, SHOP_COLLECTION_CONFIG));
@@ -3149,6 +3255,11 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
       if (!query && env?.ASSETS && (await env.ASSETS.fetch(new Request(new URL("/search/", url)))).ok) return null;
       return Response.redirect(new URL("/shop/" + (query ? "?" + new URLSearchParams([["q", query]]) : ""), url), 301);
     }
+    // /collections/ is the store only on a website with no page of its own there. A copied Shopify shop's is her list of
+    // collections (Shopify keeps that address for it: Caley Cosmetics', Dec 2026, was sent to the store's list of
+    // products instead), and a gallery's or an artist's collections are theirs. /collections/all/ is Shopify's list of
+    // every product, which is the store's /shop/.
+    if (snapshot?.enabled && ["/collections", "/collections/"].includes(url.pathname) && await ownPage(env, "/collections/")) return null;
     if (snapshot?.enabled && ["/collections", "/collections/", "/collections/all", "/collections/all/"].includes(url.pathname)) return Response.redirect(new URL("/shop/"+url.search,url),301);
     const match = resolveShopCollection(snapshot, url.pathname, SHOP_COLLECTION_CONFIG, snapshot ? indexOf(snapshot) : undefined);
     if (!match) return null;
@@ -3156,7 +3267,10 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
       // A page the website itself publishes at this address is served, not hidden behind an empty store category.
       const own = env?.ASSETS ? await env.ASSETS.fetch(new Request(new URL(match.path, url))) : null;
       if (own?.ok) return null;
-      return new Response("Collection not found", {status:404,headers:{"cache-control":"no-store"}});
+      // No collection here: the website's own not-found page, where its server has one to give (missingPage in
+      // scripts/scaffold-site-build.mjs; a server from before it keeps the plain answer).
+      const missing = new Response("Collection not found", {status:404,headers:{"cache-control":"no-store"}});
+      return missingPage ? missingPage(request, env, url, missing) : missing;
     }
     if (url.pathname !== match.path) return Response.redirect(new URL(match.path + url.search,url),301);
     const group = match.group;
@@ -3206,6 +3320,7 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
     if (!snapshot?.enabled) return response;
     const index = indexOf(snapshot);
     const resolve = path => resolveShopCollection(snapshot,path,SHOP_COLLECTION_CONFIG,index);
+    const ownCollections = await ownPage(env, "/collections/");
     const now = Date.now();
     // The free-shipping announcement (docs/commerce/free-shipping-bar.md) shows only while the shop sells and has an amount
     // orders ship free from; {amount} in its words is that amount, and the store's script counts the shopper's cart toward it.
@@ -3213,6 +3328,7 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
     const shipsFreeCurrency = /^[A-Za-z]{3}$/.test(String(snapshot.shippingCurrency || "")) ? String(snapshot.shippingCurrency).toUpperCase() : "USD";
     const banners = (snapshot.storeBanners || []).map((banner,position)=>({...banner,position})).filter(banner=>banner.enabled && (!banner.startsAt || Date.parse(banner.startsAt)<=now) && (!banner.endsAt || Date.parse(banner.endsAt)>now) && (banner.freeShipping !== true || shipsFreeFrom > 0)).slice(0,4);
     const bannerWords = banner => banner.freeShipping === true ? String(banner.message).split("{amount}").join(freeShippingMoney(shipsFreeFrom, shipsFreeCurrency)) : banner.message;
+    const bannersAbove = banners[0]?.placement === "above";
     const bannerMarkup = banners.length ? '<aside class="ww-store-announcements" aria-label="Store announcements">'+banners.map(banner=>'<div class="ww-store-announcement" data-ww-banner-index="'+banner.position+'" data-tone="'+escapeStoreHtml(banner.tone)+'"'+(banner.freeShipping === true ? ' data-ww-free-shipping="'+shipsFreeFrom+'" data-ww-free-shipping-currency="'+shipsFreeCurrency+'" data-ww-store-site="'+escapeStoreHtml(snapshot.siteId || "")+'"' : '')+'><span'+(banner.freeShipping === true ? ' aria-live="polite"' : '')+'>'+escapeStoreHtml(bannerWords(banner))+'</span>'+(banner.href?'<a href="'+escapeStoreHtml(banner.href)+'">'+escapeStoreHtml(banner.linkLabel || 'Learn more')+'</a>':'')+'</div>').join('')+'</aside>' : '';
     // Each banner's own colours, kept readable: one saved before colours were checked is corrected here.
     const bannerColors = storeBannerColorRules(banners);
@@ -3231,7 +3347,10 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
       .on("head",{element(element){if(banners.length)element.append('<style>.ww-store-announcements{display:grid;position:relative;z-index:2}.ww-store-announcement{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:.5rem 1rem;padding:.7rem 1.25rem;text-align:center;background:#213e52;color:#fff;font-size:.95rem;line-height:1.5}.ww-store-announcement[data-tone="neutral"]{background:#eef2f4;color:#243542}.ww-store-announcement[data-tone="warm"]{background:#f2e4c8;color:#41331d}.ww-store-announcement a{color:inherit;font-weight:600;text-decoration:underline;text-underline-offset:.2em}'+bannerColors+'</style>',{html:true});}})
       .on("main,article",{element(){contentStarted=true;}})
       .on("header",{element(element){if(headerFound || contentStarted)return;headerFound=true;if(element.hasAttribute("data-ww-source-header"))storeNavigation=true;
-        // A source header's own bars come first; announcements follow them, as on the source.
+        // Announcements the old site showed above its header open the page (placement "above": Caley Cosmetics' pink
+        // free-shipping bar, Dec 2026, came out under her header). Otherwise a source header's own bars come first and
+        // announcements follow them, as on the source.
+        if(bannerMarkup&&bannersAbove){element.before(bannerMarkup,{html:true});return;}
         bannersAfterBars=element.hasAttribute("data-ww-bands-after");
         element.onEndTag(end=>{headerEnded=true;if(bannerMarkup&&!bannersAfterBars)end.after(bannerMarkup,{html:true});});}})
       .on("aside.ww-sh-bands",{element(element){if(!headerEnded||!bannersAfterBars||!bannerMarkup)return;bannersAfterBars=false;element.onEndTag(end=>end.after(bannerMarkup,{html:true}));}})
@@ -3258,6 +3377,7 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
           const total=totalOf(snapshot,params);
           if(total===0){element.remove();return;}
         }
+        if(["/collections/","/collections"].includes(url.pathname)&&ownCollections)return;
         if(["/collections/all/","/collections/all","/collections/","/collections"].includes(url.pathname)){element.setAttribute("href","/shop/"+url.search);return;}
         if(!match)return;if(!match.group)element.remove();else element.setAttribute("href",match.path+url.search+url.hash);}}).transform(response);
     const result = new Response(rewritten.body, rewritten);
@@ -3309,6 +3429,7 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
       legacyaddCommerceNavigation, legacyaddCommerceRoutesToManifest, legacyaddCommerceRoutesToSitemap, storeBannerColorRules,
       freeShippingFrom, freeShippingMoney,
       shopTheme: typeof STORE_SHOP_THEME === "undefined" ? null : STORE_SHOP_THEME,
-      renderProductCardList: typeof renderProductCardList === "function" ? renderProductCardList : null
+      renderProductCardList: typeof renderProductCardList === "function" ? renderProductCardList : null,
+      missingPage: typeof missingPage === "function" ? missingPage : null
     });
 // END MANAGED SHOP COLLECTIONS

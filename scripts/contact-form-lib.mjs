@@ -172,6 +172,127 @@ export const HONEYPOT_FIELD = "website_url";
 // a huge body cannot drive CPU cost.
 export const MAX_PAYLOAD_BYTES = 16 * 1024;
 
+// A form copied from the source site with its own questions (scripts/migration/source-form-lib.mjs). Its questions are
+// not the visitor's: the website reads them from its own deployed page, where the build wrote them, and passes them in
+// (readFormQuestions). A visitor can answer them and nothing else. These bound what a page can declare and what an
+// answer can be, so one form cannot turn the endpoint into an unbounded payload sink either.
+export const FORM_QUESTION_LIMITS = Object.freeze({ questions: 80, label: 600, options: 40, option: 400, answer: 500, longAnswer: 3000 });
+const FORM_QUESTION_KINDS = new Set(["text", "textarea", "number", "date", "time", "select", "radio", "checkbox", "email", "phone"]);
+const FORM_CORE_FIELDS = Object.freeze({ name: ["name", "last_name"], email: ["email"], phone: ["phone"],
+  address: ["address_line_1", "address_line_2", "address_city", "address_region", "address_postal"] });
+const FORM_KEY = /^q_[0-9]{1,3}$/;
+export const FORM_ID_PATTERN = /^[a-z0-9-]{1,64}$/;
+
+// The questions a page declares (its form's data-ww-form-questions), checked as strictly as anything else that decides
+// what reaches an inbox: a page that declares something else is not read, and its form is refused.
+export function readFormQuestions(data) {
+  let value = data;
+  if (typeof value === "string") { try { value = JSON.parse(value); } catch { return null; } }
+  if (!value || typeof value !== "object" || value.v !== 1 || !Array.isArray(value.questions)) return null;
+  if (value.questions.length > FORM_QUESTION_LIMITS.questions) return null;
+  const core = {};
+  for (const [name, rule] of Object.entries(value.core && typeof value.core === "object" ? value.core : {})) {
+    if (!Object.hasOwn(FORM_CORE_FIELDS, name)) return null;
+    core[name] = { required: rule?.required === true };
+  }
+  const keys = new Set();
+  const questions = [];
+  for (const question of value.questions) {
+    const label = typeof question?.label === "string" ? question.label.replace(/\s+/g, " ").trim() : "";
+    if (!FORM_KEY.test(String(question?.key)) || keys.has(question.key) || !FORM_QUESTION_KINDS.has(question.kind)) return null;
+    if (!label || codePointLength(label) > FORM_QUESTION_LIMITS.label) return null;
+    let options;
+    if (["select", "radio", "checkbox"].includes(question.kind)) {
+      if (!Array.isArray(question.options) || !question.options.length || question.options.length > FORM_QUESTION_LIMITS.options) return null;
+      if (question.options.some((option) => typeof option !== "string" || !option || codePointLength(option) > FORM_QUESTION_LIMITS.option)) return null;
+      options = question.options;
+    }
+    keys.add(question.key);
+    questions.push({ key: question.key, kind: question.kind, label: sanitizeHeaderValue(label), required: question.required === true, ...(options ? { options } : {}) });
+  }
+  const title = typeof value.title === "string" ? sanitizeHeaderValue(value.title).slice(0, 200) : "";
+  return { title, core, questions };
+}
+
+const ANSWER_PATTERNS = {
+  number: [/^-?[0-9]{1,12}(?:[.,][0-9]{1,6})?$/, "Enter a number for"],
+  date: [/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/, "Enter a date for"],
+  time: [/^[0-9]{2}:[0-9]{2}(?::[0-9]{2})?$/, "Enter a time for"]
+};
+
+// One answer to one of the form's questions, or "" when it was left empty.
+function formAnswer(body, question) {
+  const value = Object.hasOwn(body, question.key) ? body[question.key] : undefined;
+  if (question.kind === "checkbox") {
+    const list = value === undefined ? [] : Array.isArray(value) ? value : [value];
+    if (list.some((entry) => typeof entry !== "string")) throw new ContactFormError("field_type", `Choose from the options for ${question.label}.`, null);
+    const chosen = [...new Set(list.filter((entry) => entry !== ""))];
+    if (chosen.some((entry) => !question.options.includes(entry))) throw new ContactFormError("field_option", `Choose from the options for ${question.label}.`, null);
+    return question.options.filter((option) => chosen.includes(option)).join("; ");
+  }
+  if (value !== undefined && typeof value !== "string") throw new ContactFormError("field_type", `Enter ${question.label} as text.`, null);
+  const long = question.kind === "textarea";
+  const answer = long ? normalizeBodyText(value || "") : sanitizeHeaderValue(value || "");
+  if (!answer) return "";
+  if (codePointLength(answer) > (long ? FORM_QUESTION_LIMITS.longAnswer : FORM_QUESTION_LIMITS.answer)) {
+    throw new ContactFormError("field_too_long", `Shorten ${question.label}.`, null);
+  }
+  if (["select", "radio"].includes(question.kind) && !question.options.includes(answer)) {
+    throw new ContactFormError("field_option", `Choose from the options for ${question.label}.`, null);
+  }
+  if (ANSWER_PATTERNS[question.kind] && !ANSWER_PATTERNS[question.kind][0].test(answer)) {
+    throw new ContactFormError("field_pattern", `${ANSWER_PATTERNS[question.kind][1]} ${question.label}.`, null);
+  }
+  if (question.kind === "phone" && !PHONE_PATTERN.test(answer)) throw new ContactFormError("field_pattern", `Enter ${question.label} using digits only.`, null);
+  if (question.kind === "email") return normalizeEmail(answer, null);
+  return answer;
+}
+
+// A copied form's submission: its contact fields under the contact rules, its own questions under theirs. Fields it
+// does not declare are refused as on the contact form. The message box is the form's own longest answers.
+function validateFormSubmission(body, questions) {
+  const allowed = new Set([HONEYPOT_FIELD, "form", "page", ...Object.keys(questions.core).flatMap((name) => FORM_CORE_FIELDS[name]),
+    ...questions.questions.map((question) => question.key)]);
+  for (const key of Object.keys(body)) {
+    if (!allowed.has(key)) throw new ContactFormError("unknown_field", "This form sent unexpected data. Reload the page and try again.", null);
+  }
+  const fields = { name: "", last_name: "", email: "", subject: "", phone: "", message: "" };
+  for (const [group, names] of Object.entries(FORM_CORE_FIELDS)) {
+    if (!questions.core[group]) continue;
+    for (const name of names) {
+      const rule = CONTACT_FIELDS[name];
+      const value = Object.hasOwn(body, name) ? body[name] : undefined;
+      if (value !== undefined && typeof value !== "string") throw new ContactFormError("field_type", `Enter ${rule.label} as text.`, name);
+      const normalized = String(value ?? "").trim();
+      const needed = questions.core[group].required && !["last_name", "address_line_2"].includes(name);
+      if (!normalized) {
+        if (needed) throw new ContactFormError("missing_field", `Enter ${rule.label}.`, name);
+        fields[name] = "";
+        continue;
+      }
+      if (codePointLength(normalized) > rule.maxLength) throw new ContactFormError("field_too_long", `Shorten ${rule.label} to ${rule.maxLength} characters or fewer.`, name);
+      assertHeaderSafe(normalized, name);
+      fields[name] = normalized;
+    }
+  }
+  if (fields.phone && !PHONE_PATTERN.test(fields.phone)) throw new ContactFormError("field_pattern", "Enter your phone number using digits only.", "phone");
+  if (fields.email) fields.email = normalizeEmail(fields.email, "email");
+  const answers = [];
+  for (const question of questions.questions) {
+    const answer = formAnswer(body, question);
+    if (!answer) {
+      if (question.required) throw new ContactFormError("missing_field", `Answer ${question.label}.`, null);
+      continue;
+    }
+    answers.push({ label: question.label, value: answer, long: question.kind === "textarea" });
+  }
+  fields.subject = questions.title;
+  fields.answers = answers;
+  fields.formTitle = questions.title;
+  fields.message = answers.filter((answer) => answer.long).map((answer) => `${answer.label}:\n${answer.value}`).join("\n\n");
+  return fields;
+}
+
 // Conservative phone charset. The hyphen is last so it stays literal instead of
 // forming a range. Anything else (letters, CR/LF, unicode digits that some
 // renderers fold to ASCII) is rejected rather than stripped.
@@ -559,7 +680,7 @@ function payloadByteLength(body, rawBytes) {
 // on anything it does not like, and returns the normalised fields plus whether
 // the honeypot was filled. It deliberately does NOT act on the honeypot - see
 // evaluateSubmission for why the ordering matters.
-export function validateSubmission(body, { rawBytes } = {}) {
+export function validateSubmission(body, { rawBytes, questions = null } = {}) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new ContactFormError("invalid_payload", "We could not read that submission. Please try again.", null);
   }
@@ -569,6 +690,8 @@ export function validateSubmission(body, { rawBytes } = {}) {
   if (byteLength > MAX_PAYLOAD_BYTES) {
     throw new ContactFormError("payload_too_large", "That submission is too large. Please shorten your message.", null);
   }
+  // A copied form with its own questions, as its page declares them.
+  if (questions) return { fields: validateFormSubmission(body, questions), honeypotTripped: honeypotTripped(body), byteLength };
 
   // Unknown fields are REJECTED, not dropped. Dropping is the friendlier
   // behaviour and the wrong one here:
@@ -745,21 +868,26 @@ const indentBlock = (text) => text.split("\n").map((line) => `  ${line}`).join("
 
 function metadataRows({ fields, receivedAt }) {
   const name = [fields.name, fields.last_name].filter(Boolean).join(" ");
-  const primary = [["Name", name], ["Email", fields.email], ["Phone", fields.phone], ["Subject", fields.subject]];
+  const primary = [["Name", name], ["Email", fields.email], ["Phone", fields.phone], ["Subject", fields.formTitle ? "" : fields.subject]];
   const extra = Object.entries(CONTACT_FIELDS)
     .filter(([field]) => !["name", "last_name", "email", "phone", "subject", "message"].includes(field))
     .map(([field, rule]) => [`${rule.label.slice(0, 1).toUpperCase()}${rule.label.slice(1)}`, fields[field]])
     .filter(([, value]) => value);
-  return [...primary, ...extra, ["Received", receivedAt]].filter(([, value]) => value);
+  const answers = (fields.answers || []).filter((answer) => !answer.long).map((answer) => [answer.label, answer.value]);
+  const address = fields.answers ? [["Street address", fields.address_line_1], ["Street address line 2", fields.address_line_2],
+    ["City", fields.address_city], ["State or province", fields.address_region], ["Postal or ZIP code", fields.address_postal]] : [];
+  return [...primary, ...(fields.answers ? address : extra), ...answers, ["Received", receivedAt]].filter(([, value]) => value);
 }
 
 export function buildPlainTextEmail({ fields, siteLabel, receivedAt } = {}) {
   return [
     `New contact form message from ${sanitizeHeaderValue(siteLabel) || "your website"}.`,
+    ...(fields.formTitle ? [`Sent with the form: ${sanitizeHeaderValue(fields.formTitle)}`] : []),
     "",
     ...metadataRows({ fields, receivedAt }).map(([label, value]) => `${label}: ${sanitizeHeaderValue(value)}`),
     "",
-    "Reply-To is set to the address above. It was checked for format only - it has not been verified as belonging to the sender.",
+    ...(fields.email ? ["Reply-To is set to the address above. It was checked for format only - it has not been verified as belonging to the sender."]
+      : ["The form did not ask for an email address, so there is no address to reply to."]),
     "",
     MESSAGE_FENCE_OPEN,
     indentBlock(fields.message),
@@ -781,13 +909,16 @@ export function buildHtmlEmail({ fields, siteLabel, receivedAt } = {}) {
   // inline event handler anywhere in this document.
   const replyHref = escapeHtmlAttribute(`mailto:${fields.email}`);
   const replyTitle = escapeHtmlAttribute(`Reply to ${fields.name}`);
+  const reply = fields.email ? `<p><a href="${replyHref}" title="${replyTitle}">Reply to this message</a></p>` : "";
+  const form = fields.formTitle ? `<p>Sent with the form: ${escapeHtmlText(sanitizeHeaderValue(fields.formTitle))}</p>` : "";
 
   return [
     "<!doctype html>",
     "<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Contact form message</title></head><body>",
     `<p>New contact form message from ${escapeHtmlText(sanitizeHeaderValue(siteLabel) || "your website")}.</p>`,
+    form,
     `<table border="0" cellpadding="4"><tbody>${cells}</tbody></table>`,
-    `<p><a href="${replyHref}" title="${replyTitle}">Reply to this message</a></p>`,
+    reply,
     "<hr>",
     `<blockquote><p>${escapeHtmlText(fields.message).replace(/\n/g, "<br>")}</p></blockquote>`,
     "</body></html>",
@@ -803,7 +934,8 @@ export function buildHtmlEmail({ fields, siteLabel, receivedAt } = {}) {
 export function buildEmail({ fields, from, recipient, recipientName, siteLabel, subjectPrefix, receivedAt } = {}) {
   const fromAddress = formatAddress({ displayName: from?.name || siteLabel, email: from?.email }, "from");
   const toAddress = formatAddress({ displayName: recipientName, email: recipient }, "recipient");
-  const replyTo = formatAddress({ displayName: fields.name, email: fields.email }, "email");
+  // A copied form may not ask for an email address; its message then has no Reply-To rather than none at all.
+  const replyTo = fields.email || !fields.answers ? formatAddress({ displayName: fields.name, email: fields.email }, "email") : undefined;
 
   const prefix = sanitizeHeaderValue(subjectPrefix || siteLabel);
   const body = fields.subject || "New contact form message";
@@ -812,7 +944,7 @@ export function buildEmail({ fields, from, recipient, recipientName, siteLabel, 
   return {
     from: fromAddress,
     to: toAddress,
-    replyTo,
+    ...(replyTo ? { replyTo } : {}),
     subject,
     text: buildPlainTextEmail({ fields, siteLabel, receivedAt }),
     html: buildHtmlEmail({ fields, siteLabel, receivedAt })
@@ -1084,13 +1216,14 @@ export function evaluateSubmission({
   siteLabel,
   subjectPrefix,
   receivedAt,
-  includeEmailDomain = false
+  includeEmailDomain = false,
+  questions = null
 } = {}) {
   const baseKeys = rateLimitKeys({ ip, siteId, salt });
 
   let validated = null;
   try {
-    validated = validateSubmission(body, { rawBytes });
+    validated = validateSubmission(body, { rawBytes, questions });
   } catch (error) {
     if (!(error instanceof ContactFormError)) throw error;
     return {

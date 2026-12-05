@@ -456,6 +456,9 @@ function contrastRules(violations) {
         if (reachesWholeClass(node.colourRule)) { onOwn(); continue; }
         const held = onFill(node.colourRule, node.backgroundRule);
         rules.push(...lift({ selector: held, exact: held, declaration: `color: ${color}`, sourceRule: true }));
+        // A rule for a kind of text is written only where the site's styles colour that kind (mergeOverrideRules); the
+        // failing element itself takes the colour too, so it is repaired whichever way that goes.
+        if (!specificEnough(held)) onOwn();
         continue;
       }
       // The colour sits on a class that other elements carry. Only the scan's colourTarget proves each carrier in
@@ -554,6 +557,9 @@ export function mergeOverrideRules(css, rules = []) {
   const start = source.indexOf(OVERRIDES_START);
   const end = start >= 0 ? source.indexOf(OVERRIDES_END, start) : -1;
   const block = start >= 0 && end > start;
+  const ownRules = block ? source.slice(0, start) + source.slice(end + OVERRIDES_END.length) : source;
+  let declared = null;
+  const recolours = (rule) => !reachesOnlyItsOwn(rule, () => (declared ||= colourSelectors(ownRules)));
   const existing = new Map();
   if (block) {
     for (const line of source.slice(start + OVERRIDES_START.length, end).split("\n")) {
@@ -570,24 +576,69 @@ export function mergeOverrideRules(css, rules = []) {
     if (!isSafeOverrideSelector(rule?.selector) || !ALLOWED_DECLARATION.test(String(rule?.declaration || ""))) continue;
     // Rules from an earlier builder may still name a whole generated class; they are not written.
     if (PLACED_DECLARATION.test(rule.declaration) && reachesWholeClass(rule.selector)) continue;
+    if (recolours(rule)) continue;
     if (refused.has(rule.selector) && (declaredColour(rule.declaration) || (/^opacity:/.test(rule.declaration) && rule.measured))) continue;
     const key = `${rule.selector}\u0000${rule.declaration.split(":")[0]}`;
     if (existing.get(key)?.declaration === rule.declaration) continue;
     existing.set(key, { selector: rule.selector, declaration: rule.declaration });
     changed.push(rule);
   }
-  if (!changed.length) return { css: source, changed };
   // Forced colours on selectors that turned out to reach unrelated elements (a breadcrumb colour on buttons
   // sharing an editor label) stopped repairs converging; the failures they fixed are repaired at their source.
+  const removed = [];
   for (const [key, rule] of existing) {
     if (/^(?:color: #[0-9a-f]{6}|opacity: 1) !important$/.test(rule.declaration) && !specificEnough(rule.selector)) existing.delete(key);
     // A colour or fill an earlier round put on a whole generated class reached text nobody measured.
     else if (PLACED_DECLARATION.test(rule.declaration) && reachesWholeClass(rule.selector)) existing.delete(key);
+    // A colour an earlier round gave a whole kind of text the site's styles never coloured (removed is reported, and
+    // a block holding only such rules is cleaned even when nothing new is written).
+    else if (recolours(rule)) { existing.delete(key); removed.push(rule); }
   }
+  if (!changed.length && !removed.length) return { css: source, changed, removed };
   const lines = [OVERRIDES_START, ...[...existing.values()].map((rule) => `${rule.selector} { ${rule.declaration}; }`), OVERRIDES_END];
   const before = block ? source.slice(0, start) : `${source.replace(/\s*$/, "")}\n\n`;
   const after = block ? source.slice(end + OVERRIDES_END.length) : "\n";
-  return { css: `${before}${lines.join("\n")}${after}`, changed };
+  return { css: `${before}${lines.join("\n")}${after}`, changed, removed };
+}
+
+// A KIND OF TEXT IS NOT A PLACE (Roosevelt Library, Dec 4 2026). The scan proves a source rule by re-declaring it after
+// every stylesheet and seeing the failing text change, and a re-declared rule only changes text that rule already
+// coloured: text styled more specifically keeps its colour. That holds only for a rule the site's own stylesheet
+// declares. The repair wrote `h4 { color: #6f6d68 }`, `.page-section { ... }` and four more into Roosevelt's shared
+// stylesheet, though no rule of the site's coloured an h4 or a .page-section (each later round then found the block's
+// own rule and kept it). Declared where nothing had coloured those elements, each beat the white they inherited from
+// their dark band, and every heading over the home page's photograph turned grey (1.1:1), on a page axe cannot measure
+// because the text lies over a picture. So a colour on a selector that names no place (specificEnough) is written only
+// when the stylesheet outside this block already gives that selector a colour; otherwise the failing text is left to
+// a repair that names it.
+function reachesOnlyItsOwn(rule, declaredSelectors) {
+  if (!/^color:/.test(String(rule?.declaration || "")) || specificEnough(rule.selector)) return true;
+  return declaredSelectors().has(normalisedSelector(rule.selector));
+}
+
+const normalisedSelector = (selector) => String(selector || "").replace(/\s+/g, " ").replace(/\s*([>+~,])\s*/g, "$1").trim();
+
+// Every single selector the stylesheet gives a colour, wherever it sits (inside @media too), normalised.
+function colourSelectors(css) {
+  const found = new Set();
+  const text = String(css || "").replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const match of text.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!/(?:^|[;\s])color\s*:/i.test(match[2])) continue;
+    for (const part of splitSelectorList(match[1])) if (part && !part.startsWith("@")) found.add(normalisedSelector(part));
+  }
+  return found;
+}
+
+function splitSelectorList(list) {
+  const parts = [];
+  let depth = 0, from = 0;
+  for (let index = 0; index < list.length; index += 1) {
+    const char = list[index];
+    if (char === "(" || char === "[") depth += 1;
+    else if (char === ")" || char === "]") depth -= 1;
+    else if (char === "," && depth === 0) { parts.push(list.slice(from, index).trim()); from = index + 1; }
+  }
+  return [...parts, list.slice(from).trim()];
 }
 
 async function primaryStylesheet(publicDir) {
@@ -767,7 +818,7 @@ export async function resolveCssContrastIssues(publicDir, violations = []) {
   const stylesheet = overrides.length ? await primaryStylesheet(publicDir) : null;
   if (stylesheet) {
     const merged = mergeOverrideRules(await readFile(stylesheet, "utf8"), overrides);
-    if (merged.changed.length) {
+    if (merged.changed.length || merged.removed.length) {
       await writeFile(stylesheet, merged.css, "utf8");
       for (const rule of merged.changed) {
         changes.push({ file: path.relative(publicDir, stylesheet), type: "css_override_contrast", selector: rule.selector, after: rule.declaration });
