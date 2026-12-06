@@ -10,7 +10,11 @@ import { composeCollectionPage } from './collection-pages-site.js';
 // 11 (2026-10-31): the booking page is part of the website's design: drawn inside its pages whenever bookings are on
 // (customer accounts or not), in its typography and its own primary button (booking-site.css, a measured probe), and the
 // pages' Book buttons and request forms are shown or hidden as bookings are on or off (bookingPlaces).
-export const CUSTOMER_RUNTIME_VERSION = 11;
+// 12 (2026-12-04): people the owner chooses send documents from their account (docs/web-app/ai-helpers.md 13.23): the
+// account's documents section (/_account/documents/, customer-documents.js) and its file path (/_account/api/upload, a
+// file of up to 25 MB as itself). The account page says which runtime drew it (data-ww-account-runtime), so the page
+// offers the section only where the website can take the files.
+export const CUSTOMER_RUNTIME_VERSION = 12;
 // What a website's pages say they know about bookings (x-ww-scheduler): 1 the Book now menu link and the platform's
 // booking page; 2 the booking page in the website's own look and the pages' booking places; 3 the seat map modules the
 // booking page loads for an event with assigned seats (scheduler/seat-map.js, scheduler/seat-picker.js). The platform asks a
@@ -20,7 +24,7 @@ const privateHeaders = { 'cache-control': 'no-store', 'referrer-policy': 'no-ref
 const escape = text => String(text).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const origins = ['https://jaybirddigital.com', 'https://dev.jaybirddigital.com', 'https://wheelerswebsites-staging.jaybirddigital.workers.dev'];
 // The booking page's bundle is the portal's: its modules and stylesheets are fetched from the platform origin by name.
-const assets = new Set(['customer-account.js', 'customer-account.css', 'customer-session.js', 'customer-login.js', 'guest-auth.js', 'vendor/supabase-js.mjs', 'scheduler-ui.js', 'booking.js', 'booking-ui.js', 'booking.css',
+const assets = new Set(['customer-account.js', 'customer-account.css', 'customer-documents.js', 'customer-session.js', 'customer-login.js', 'guest-auth.js', 'vendor/supabase-js.mjs', 'scheduler-ui.js', 'booking.js', 'booking-ui.js', 'booking.css',
   'booking-site.css', 'scheduler-intake.js', 'scheduler-policy.js', 'scheduler-policy-rules.js', 'scheduler.css', 'portal.css', 'jaybird-logo.png', 'scheduler/seat-map.js', 'scheduler/seat-picker.js', 'scheduler/seat-map.css']);
 // ── Booking partners at the website's own address ──────────────────────────────────────────────────────────────────
 // An outside booking channel (docs/booking-partner-api.md) may call the platform's /booking/v1 or, with the same paths and
@@ -324,6 +328,7 @@ export async function customerAccountRoute(request, env, { siteId, snapshot, sch
       return new Response(request.method === 'HEAD' ? null : response.body, { status: response.status, headers: { ...privateHeaders, 'content-type': name === 'jaybird-logo.png' ? 'image/png' : name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8' } });
     } catch { return reply('Account assets are temporarily unavailable.', 503); }
   }
+  if (path === '/_account/api/upload') return accountUpload(request, env, { siteId, snapshot, url, platformOrigin, reply });
   if (path.startsWith('/_account/api/')) {
     const action = path.slice('/_account/api/'.length);
     if (!['config', 'account', 'bookings'].includes(action)) return reply('Not found.', 404);
@@ -360,7 +365,7 @@ export async function customerAccountRoute(request, env, { siteId, snapshot, sch
     } catch { return reply('Your account is temporarily unavailable.', 503); }
   }
   const booking = /^\/_booking\/?$/.test(path);
-  const account = /^\/_account(?:\/(?:stays|reservations|events|purchases|callback))?\/?$/.test(path) || /^\/_guest-account\/?$/.test(path);
+  const account = /^\/_account(?:\/(?:stays|reservations|events|purchases|documents|callback))?\/?$/.test(path) || /^\/_guest-account\/?$/.test(path);
   if (!booking && !account) return null;
   if (account && !snapshot) return null;
   if (!['GET', 'HEAD'].includes(request.method)) return reply('Method not allowed.', 405);
@@ -377,11 +382,38 @@ export async function customerAccountRoute(request, env, { siteId, snapshot, sch
   if (!/<main(?:\s|>)/i.test(html)) return booking ? null : reply('The website needs an account layout before accounts can be displayed.', 409);
   if (booking) return bookingPage(home, html, { siteId, accounts: Boolean(snapshot), origin: url.origin, path, head: request.method === 'HEAD' });
   const section = path.split('/')[2] || 'summary';
-  const body = `<section class="ww-customer-account" data-ww-customer-site="${escape(siteId)}" data-ww-account-section="${escape(section)}"><nav aria-label="Customer account"><a href="/">Website</a> <a href="/_account/">My account</a> <a id="website-link" href="/" hidden>Visit website</a></nav><h1 id="title">My account</h1><p id="intro">Loading…</p><div id="content"></div><p id="status" role="status" aria-live="polite"></p><noscript>Enable JavaScript to sign in and manage your account.</noscript></section>`;
+  const body = `<section class="ww-customer-account" data-ww-customer-site="${escape(siteId)}" data-ww-account-section="${escape(section)}" data-ww-account-runtime="${CUSTOMER_RUNTIME_VERSION}"><nav aria-label="Customer account"><a href="/">Website</a> <a href="/_account/">My account</a> <a id="website-link" href="/" hidden>Visit website</a></nav><h1 id="title">My account</h1><p id="intro">Loading…</p><div id="content"></div><p id="status" role="status" aria-live="polite"></p><noscript>Enable JavaScript to sign in and manage your account.</noscript></section>`;
   // The account pages wear the site's own customer-account theme; portal.css stays on the portal, since its :root tokens
   // would restyle the website around them.
   const head = '<meta name="robots" content="noindex,nofollow"><link rel="stylesheet" href="/_account/assets/customer-account.css"><script type="module" src="/_account/assets/customer-account.js"></script>';
   return privatePage(composeCollectionPage(home, { head, body }, { title: 'My account', origin: url.origin, canonical: new URL(path, url.origin).href, keepMain: true }), { head: request.method === 'HEAD' });
+}
+// A file sent from the account's documents section: same origin, one of the kinds a document may be, up to 25 MB, read
+// to its end here so nothing larger reaches the platform. The sign-in rides along; the platform decides who may send.
+const ACCOUNT_UPLOAD_LIMIT = 25 * 1024 * 1024;
+async function accountUpload(request, env, { siteId, snapshot, url, platformOrigin, reply }) {
+  if (!snapshot) return reply('Not found.', 404);
+  if (request.method !== 'POST') return reply('Method not allowed.', 405);
+  if (request.headers.get('origin') !== url.origin || !APP_UPLOAD_TYPES.test(request.headers.get('content-type') || '')) return reply('Use this website to access your account.', 403);
+  if (!env.CUSTOMER_ACCOUNT_ACTOR_RATE || !env.CUSTOMER_ACCOUNT_SITE_RATE) return reply('Account access is temporarily unavailable.', 503);
+  const limits = await Promise.all([env.CUSTOMER_ACCOUNT_ACTOR_RATE.limit({ key: `account:${request.headers.get('cf-connecting-ip') || 'unknown'}` }), env.CUSTOMER_ACCOUNT_SITE_RATE.limit({ key: `account:${siteId}` })]);
+  if (limits.some(limit => !limit.success)) return reply('Please wait a moment and try again.', 429);
+  if (Number(request.headers.get('content-length') || 0) > ACCOUNT_UPLOAD_LIMIT) return reply('That file is over 25 MB. Split it into parts and add each.', 413);
+  const reader = request.body?.getReader(), chunks = []; let size = 0;
+  if (!reader) return reply('Missing request.', 400);
+  try {
+    while (true) { const { done, value } = await reader.read(); if (done) break; size += value.byteLength; if (size > ACCOUNT_UPLOAD_LIMIT) { await reader.cancel(); return reply('That file is over 25 MB. Split it into parts and add each.', 413); } chunks.push(value); }
+  } catch { return reply('Invalid request.', 400); }
+  const bytes = new Uint8Array(size); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  const destination = new URL('/api/customer-account', platformOrigin);
+  destination.searchParams.set('action', 'upload'); destination.searchParams.set('siteId', siteId); destination.searchParams.set('siteOrigin', url.origin);
+  try {
+    const client = String(request.headers.get('cf-connecting-ip') || '').slice(0, 60), fileName = String(request.headers.get('x-ww-file-name') || '').slice(0, 600);
+    const upstream = await fetch(destination, { method: 'POST', redirect: 'manual', body: bytes, signal: AbortSignal.timeout(60000), headers: { 'content-type': request.headers.get('content-type'), accept: 'application/json', origin: url.origin,
+      ...(client ? { 'x-ww-client-ip': client } : {}), ...(fileName ? { 'x-ww-file-name': fileName } : {}), ...(request.headers.get('authorization') ? { authorization: request.headers.get('authorization') } : {}) } });
+    if (upstream.status >= 300 && upstream.status < 400) { await upstream.body?.cancel(); return reply('Your account is temporarily unavailable.', 503); }
+    return new Response(upstream.body, { status: upstream.status, headers: { ...privateHeaders, 'content-type': 'application/json; charset=utf-8' } });
+  } catch { return reply('Your account is temporarily unavailable.', 503); }
 }
 export function addCustomerAccountNav(response, snapshot, siteId) {
   if (!snapshot || typeof HTMLRewriter === 'undefined') return response;
