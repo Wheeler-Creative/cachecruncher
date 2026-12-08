@@ -2181,6 +2181,8 @@ async function handleContact(request, env, ctx) {
   if (questions === false) {
     return contactResponse({ response: { ok: false, message: "This form could not be found. Reload the page and try again.", field: null }, status: 400 }, request, 400, env);
   }
+  // Which form sent it, for the owner's portal: a copied form's own id, read from its page above; none for the contact form.
+  const formId = questions ? parsed.body.form : "";
   const result = evaluateSubmission({
     ...parsed,
     questions,
@@ -2218,14 +2220,14 @@ async function handleContact(request, env, ctx) {
 
   console.log(JSON.stringify({ event: result.log.event, outcome: result.log.outcome, discardReason: result.log.discardReason, bytes: result.log.bytes }));
   if (proof) {
-    const outcome = result.outcome === "deliver" ? await deliverThroughPlatform(env, result.email, proof)
+    const outcome = result.outcome === "deliver" ? await deliverThroughPlatform(env, result.email, proof, formId)
       : { delivered: false, detail: "The test message was not accepted by the form (" + (result.discardReason || result.outcome) + ")." };
     return Response.json({ ok: outcome.delivered, delivered: outcome.delivered, via: outcome.via || null, detail: outcome.detail || null },
       { status: result.outcome === "reject" ? 400 : 200, headers: { "cache-control": "no-store" } });
   }
   if (result.outcome === "deliver") {
     ctx.waitUntil((platformDelivery
-      ? deliverThroughPlatform(env, result.email, "").then((outcome) => {
+      ? deliverThroughPlatform(env, result.email, "", formId).then((outcome) => {
         if (outcome.delivered || !outcome.fallback || !CONTACT_CONFIGURED || !env.EMAIL) return outcome.delivered ? null : Promise.reject(new Error("not delivered"));
         console.error(JSON.stringify({ event: "contact_platform_fallback", detail: String(outcome.detail || "").slice(0, 120) }));
         return deliverContactEmail(env, result.email);
@@ -2273,12 +2275,12 @@ function uncheckedEmail(email) {
     html: String(email.html || "").replace("<body>", "<body><p><em>" + UNCHECKED_NOTE + "</em></p>") };
 }
 
-async function deliverThroughPlatform(env, email, proof) {
+async function deliverThroughPlatform(env, email, proof, formId = "") {
   try {
     const response = await fetch(SUBSCRIBER_PLATFORM_ORIGIN + "/api/forms/deliver", {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0" },
-      body: JSON.stringify({ siteId: CONTACT_SITE_ID, token: env.WW_FORM_DELIVERY_TOKEN, ...(proof ? { proof } : {}),
+      body: JSON.stringify({ siteId: CONTACT_SITE_ID, token: env.WW_FORM_DELIVERY_TOKEN, ...(proof ? { proof } : {}), ...(formId ? { form: formId } : {}),
         email: { subject: email.subject, text: email.text, html: email.html, replyTo: email.replyTo } })
     });
     const body = await response.json().catch(() => ({}));

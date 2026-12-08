@@ -5,6 +5,7 @@ import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { headers, loadConfig, requireEnvironment, restUrl, waitForRepositoryRegistration } from "./lib.mjs";
+import { recordCopiedForms, scanCopiedForms, websiteQuestionReader } from "./copied-forms.mjs";
 
 // Run only when executed as the workflow's script; imported (by a test of chunksFor) it does nothing.
 const isMain = Boolean(process.argv[1]) && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
@@ -87,7 +88,7 @@ async function findRepository({
     attempts,
     waitMs,
     load: async () => {
-      const response = await fetch(restUrl("site_repositories", "?select=id,repo_slug"), { headers: headers() });
+      const response = await fetch(restUrl("site_repositories", "?select=id,repo_slug,site_id"), { headers: headers() });
       if (!response.ok) throw new Error(`Unable to load repository registration: ${await response.text()}`);
       return response.json();
     },
@@ -127,8 +128,23 @@ async function replaceIndex(repositoryId, chunks) {
   }
 }
 
+// The forms copied from the old website, for the owner's portal (copied-forms.mjs). A failure here is a warning: the
+// code index below still refreshes, and the next deploy records the forms again.
+async function refreshCopiedForms(repository) {
+  try {
+    const read = await websiteQuestionReader();
+    if (!read || !repository.site_id) return;
+    const forms = await scanCopiedForms("public", { read });
+    const result = await recordCopiedForms({ siteId: repository.site_id, forms, restUrl, headers });
+    if (!result.skipped) console.log(`Recorded ${result.recorded} copied form(s); removed ${result.removed}`);
+  } catch (error) {
+    console.log(`::warning::Copied forms were not recorded: ${String(error?.message || error).slice(0, 300)}`);
+  }
+}
+
 if (isMain && await indexAvailable()) {
   const repository = await findRepository();
+  await refreshCopiedForms(repository);
   const files = (await Promise.all(config.allowedRoots.map(listFiles))).flat().sort();
   const commit = process.env.GITHUB_SHA || execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const chunks = [];
