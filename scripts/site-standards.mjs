@@ -360,6 +360,98 @@ export function formIssues(html) {
   return issues;
 }
 
+// ---- Card and bank details -------------------------------------------------
+
+// No form asks for card or bank details: cards are only ever taken through secure payment (docs/email/
+// no-card-details-in-forms.md). asksForPaymentDetails is scripts/contact-form-lib.mjs's own, copied here because this
+// file is installed into customer repositories on its own; scripts/site-standards.test.mjs holds the two to the same
+// answers.
+const NOT_PAYING_CARD = String.raw`(?:library|member|membership|loyalty|reward|rewards|student|id|identity|insurance|health|medicare|medicaid|business|sim|green|report|index|punch|gift)`;
+const PAYMENT_ASKS = [
+  new RegExp(String.raw`(?<!${NOT_PAYING_CARD}\s)\b(?:(?:credit|debit|bank|payment|charge)\s*)?card\s*(?:number|no\b|num\b|#)`),
+  /\bcc\s*(?:number|no\b|num\b|#|exp)/,
+  /\b(?:cvv2?|cvc2?|cvn|csc)\b/,
+  /(?<!(?:gate|door|alarm|building|access|entry|lock|garage|wifi|wi-fi|network)\s)\bsecurity\s*code\b/,
+  /\bname\s+on\s+(?:the\s+)?card\b|\bcard\s*holder/,
+  /\brouting\s*(?:(?:and|&|\/)\s*account\s*)?(?:number|no\b|num\b|#|code)/,
+  /\b(?:aba|transit)\s*(?:routing\s*)?(?:number|no\b|#)/,
+  /\biban\b|\bsort\s*code\b/,
+  /\b(?:bank|checking|chequing|savings)\s*(?:account\s*)?(?:number|no\b|num\b|#)/,
+  /\bcard\s*verification\b/,
+  /\b(?:visa|master\s?card|amex|american\s+express|discover)\s*(?:(?:or|\/|&)\s*(?:visa|master\s?card|amex|american\s+express|discover)\s*)?(?:card\s*)?(?:number|no\b|num\b|#)/,
+  /\bnumber\s+on\s+(?:the\s+)?(?:(?:front|back)\s+of\s+)?(?:the\s+|your\s+)?card\b/
+];
+const PAYING_CARD = new RegExp(String.raw`\b(?:credit|debit|payment|bank|charge|visa|master\s?card|amex|american\s+express|discover)\s*cards?\b|\bcc\b|(?<!${NOT_PAYING_CARD}\s)\bcards?\b`);
+const NAMED_PAYING_CARD = /\b(?:credit|debit|payment|bank|charge)\s*cards?\b/;
+const EXPIRY = /\b(?:expir\w*|exp\b|valid\s+(?:thru|through|until))/;
+const CARD_DETAIL = /\b(?:number|no\b|#|expir\w*|exp\b|valid|zip|postal|billing|cvv|cvc|security|details|info|information|holder)\b/;
+const BANK_CONTEXT = /\b(?:bank|checking|chequing|savings|routing|ach|iban|direct\s+deposit|wire)\b/;
+const YES_NO_QUESTION = /^(?:do|does|did|will|would|can|could|are|is|should|may|have|has)\b[^?]*\?$/;
+// Help words that say a card is NOT asked for here: a "never", "do not" or "no" before the ask in the same clause, or the
+// clause saying the card is taken some other way ("at the door", "in person"). Anything else said about a card ("it will be
+// charged", "it is not charged until") leaves the ask an ask.
+const NOT_ASKING_BEFORE = /\b(?:never|not|no|without)\b|n't\b/;
+const ELSEWHERE = /\b(?:separately|in\s+person|at\s+the\s+door|over\s+the\s+phone|by\s+phone)\b|\b(?:is|are)\s+not\s+(?:needed|required|asked\s+for|taken|collected)\b|\b(?:isn't|aren't)\s+(?:needed|required)\b/;
+const CLAUSES = /[.;!?]+(?:\s|$)|,\s|\s[-\u2013\u2014]\s|\bbut\b/;
+function helpAsks(help) {
+  return help.split(CLAUSES).some((clause) => {
+    const at = PAYMENT_ASKS.map((pattern) => clause.search(pattern)).filter((index) => index >= 0);
+    if (!at.length) return false;
+    return !NOT_ASKING_BEFORE.test(clause.slice(0, Math.min(...at))) && !ELSEWHERE.test(clause);
+  });
+}
+const plainWords = (value) => String(value ?? "").normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+export function asksForPaymentDetails({ label = "", help = "", kind = "text" } = {}) {
+  const words = plainWords(label);
+  if (!words || YES_NO_QUESTION.test(words)) return false;
+  if (PAYMENT_ASKS.some((pattern) => pattern.test(words))) return true;
+  if (EXPIRY.test(words) && PAYING_CARD.test(words)) return true;
+  if (/\baccount\s*(?:number|no\b|num\b|#)/.test(words) && BANK_CONTEXT.test(words)) return true;
+  const choice = ["select", "radio", "checkbox"].includes(kind);
+  if (!choice && NAMED_PAYING_CARD.test(words) && CARD_DETAIL.test(words)) return true;
+  if (!choice && /^(?:your\s+)?(?:credit|debit|payment|bank)\s*card\s*[:*]?$/.test(words)) return true;
+  if (!choice && /^(?:your\s+)?card\s*(?:details|information|info)\s*[:*]?$/.test(words)) return true;
+  const helping = plainWords(help);
+  return Boolean(helping) && helpAsks(helping);
+}
+
+
+// The browser's own names for a card's parts (autocomplete="cc-number" and the rest), and control names that say one.
+const CARD_AUTOCOMPLETE = /\bcc-(?:number|csc|exp|exp-month|exp-year|name|given-name|family-name|additional-name|type)\b/i;
+const PAYMENT_CONTROL_NAME = /(?:^|[_\-.\[])(?:card_?(?:number|num|no)|cc_?(?:number|num|exp|csc|cvv)|cvv2?|cvc2?|card_?(?:cvv|cvc|exp\w*|security_?code)|security_?code|routing_?(?:number|num|no)|iban|bank_?account(?:_?(?:number|num|no))?|account_?(?:number|num)_?bank)(?:$|[_\-.\]])/i;
+
+export function paymentFieldIssues(html) {
+  const issues = [];
+  const $ = load(String(html || ""));
+  const said = (label) => `form asks for card or bank details ("${label.replace(/\s+/g, " ").trim().slice(0, 80)}"); cards are only ever taken through secure payment, never by a form`;
+  $("form").each((_, node) => {
+    const form = $(node);
+    const declared = form.attr("data-ww-form-questions");
+    if (declared) {
+      let data = null;
+      try { data = JSON.parse(declared); } catch { data = null; }
+      for (const question of Array.isArray(data?.questions) ? data.questions : []) {
+        if (typeof question?.label === "string" && asksForPaymentDetails({ label: question.label, kind: question.kind })) issues.push(said(question.label));
+      }
+    }
+    form.find("input,select,textarea").each((__, control) => {
+      const field = $(control);
+      const type = String(field.attr("type") || "").toLowerCase();
+      if (/^(?:hidden|submit|button|reset|image)$/.test(type)) return;
+      const name = String(field.attr("name") || "");
+      // Declared copied-form questions were judged above, by their own words.
+      if (declared && /^q_[0-9]{1,3}$/.test(name)) return;
+      const id = field.attr("id");
+      const label = [id ? form.find(`label[for="${id.replace(/"/g, "")}"]`).first().text() : "", field.closest("label").text(), field.attr("aria-label") || ""]
+        .map((value) => value.trim()).find(Boolean) || "";
+      const kind = control.tagName === "select" ? "select" : ["radio", "checkbox"].includes(type) ? type : "text";
+      if (CARD_AUTOCOMPLETE.test(String(field.attr("autocomplete") || "")) || PAYMENT_CONTROL_NAME.test(name)
+        || asksForPaymentDetails({ label, kind })) issues.push(said(label || name || field.attr("autocomplete") || "card details"));
+    });
+  });
+  return issues;
+}
+
 // Deliberately does NOT include business_name absence: a page can legitimately
 // omit the exact name string (it may live in a logo, an abbreviation, or be
 // irrelevant to a legal/privacy page). That signal is reported separately as a
@@ -976,6 +1068,7 @@ export async function pageStandardsFindings(html, { route = "/", file = null, or
     ...await localLinkIssues(html, route, siteRoot, fileOverrides),
     ...fragmentLinkIssues(html),
     ...formIssues(html),
+    ...paymentFieldIssues(html),
     ...unlabelledControlIssues(html),
     ...placeholderCopyIssues(html),
     ...forbiddenIntegrationIssues(html),

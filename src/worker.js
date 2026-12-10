@@ -1,4 +1,4 @@
-import { evaluateSubmission, FORM_ID_PATTERN, MAX_PAYLOAD_BYTES, readFormQuestions } from "../scripts/contact-form-lib.mjs";
+import { evaluateSubmission, FORM_ID_PATTERN, MAX_PAYLOAD_BYTES, readFormQuestions, withoutPaymentQuestions } from "../scripts/contact-form-lib.mjs";
 import { withSiteContent } from "../scripts/site-content-worker.js";
 import { formCheckCapabilities, formCheckFields, formCheckLoader, formCheckSettings, takeFormCheckToken, verifyFormCheck, withManagedFormCheck } from "../scripts/form-check-rewriter.js";
 import { siteRoutes } from "./site-routes.js";
@@ -2793,6 +2793,8 @@ const siteRequestHandler = {
         ...formCheckCapabilities(env),
         contactForm: CONTACT_CONFIGURED,
         formDelivery: 1,
+        // Copied forms ask for no card or bank details and /api/contact keeps none (scripts/contact-form-lib.mjs).
+        paymentDetailsGuard: 1,
         platformDelivery: Boolean(env.WW_FORM_DELIVERY_TOKEN),
         // A short key of the token, so the platform can tell a stale one and replace it; it reveals nothing usable.
         ...(env.WW_FORM_DELIVERY_TOKEN ? { platformDeliveryKey: await formTokenKey(env.WW_FORM_DELIVERY_TOKEN) } : {}),
@@ -2943,9 +2945,10 @@ const siteRequestHandler = {
     // deindex the real domain the day it is attached - worse than none at all.
     // Google reads Link: rel="canonical" exactly as it reads the tag, and doing
     // it in a header costs nothing: the HTML is not parsed or rewritten.
-    const response = withManagedFormCheck(
+    // A copied form never asks for card or bank details, even on a page built before the rule (contact-form-lib.mjs).
+    const response = withoutPaymentQuestions(withManagedFormCheck(
       await addOrderHistoryNavigation(await addCommerceNavigation(await env.ASSETS.fetch(request), env), env), env, request
-    );
+    ));
     const type = response.headers.get("content-type") || "";
     if (response.status === 404) return missingPage(request, env, url, response);
     if (!type.includes("text/html") || !response.ok) return response;

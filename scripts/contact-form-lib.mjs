@@ -118,6 +118,196 @@ function replaceCodes(text, codes, replacement) {
 }
 
 // ---------------------------------------------------------------------------
+// 0. Card and bank details are never a form's
+// ---------------------------------------------------------------------------
+//
+// Cards and bank accounts are taken only through secure payment, never by a form (docs/email/no-card-details-in-forms.md).
+// A copied website reproduced its source site's membership application, which asked for a card number, its expiry
+// date and its security code, and every answer went to the owner by email. So, on every website:
+//   asksForPaymentDetails    whether a question asks for card or bank details, by its label and its help words. Such
+//                            a question is left out where a copied form is written (scripts/migration/source-form-lib.mjs),
+//                            when the website reads its form (readFormQuestions), and when the page is served
+//                            (withoutPaymentQuestions), so a website built before the rule stops asking too.
+//   withoutCardNumbers       13 to 19 digits passing the Luhn check, in anything a visitor wrote, become a marker.
+// A phone, order or membership number is no card: the length, the check and the words around it decide, and a
+// question that only mentions cards ("Do you accept cards?") asks for nothing.
+export const PAYMENT_DETAILS_REMOVED = "[removed]";
+export const PAYMENT_DETAILS_NOTE = "Card and bank details are never taken by a form; payment is only ever taken through secure payment.";
+
+// Cards that pay for nothing: their numbers are a reader's or a member's, not a bank's.
+const NOT_PAYING_CARD = String.raw`(?:library|member|membership|loyalty|reward|rewards|student|id|identity|insurance|health|medicare|medicaid|business|sim|green|report|index|punch|gift)`;
+// Asks for card or bank details whatever else it says.
+const PAYMENT_ASKS = [
+  new RegExp(String.raw`(?<!${NOT_PAYING_CARD}\s)\b(?:(?:credit|debit|bank|payment|charge)\s*)?card\s*(?:number|no\b|num\b|#)`),
+  /\bcc\s*(?:number|no\b|num\b|#|exp)/,
+  /\b(?:cvv2?|cvc2?|cvn|csc)\b/,
+  /(?<!(?:gate|door|alarm|building|access|entry|lock|garage|wifi|wi-fi|network)\s)\bsecurity\s*code\b/,
+  /\bname\s+on\s+(?:the\s+)?card\b|\bcard\s*holder/,
+  /\brouting\s*(?:(?:and|&|\/)\s*account\s*)?(?:number|no\b|num\b|#|code)/,
+  /\b(?:aba|transit)\s*(?:routing\s*)?(?:number|no\b|#)/,
+  /\biban\b|\bsort\s*code\b/,
+  /\b(?:bank|checking|chequing|savings)\s*(?:account\s*)?(?:number|no\b|num\b|#)/,
+  /\bcard\s*verification\b/,
+  /\b(?:visa|master\s?card|amex|american\s+express|discover)\s*(?:(?:or|\/|&)\s*(?:visa|master\s?card|amex|american\s+express|discover)\s*)?(?:card\s*)?(?:number|no\b|num\b|#)/,
+  /\bnumber\s+on\s+(?:the\s+)?(?:(?:front|back)\s+of\s+)?(?:the\s+|your\s+)?card\b/
+];
+// A card that pays: named as one, or a plain "card" that is not a library's or a member's.
+const PAYING_CARD = new RegExp(String.raw`\b(?:credit|debit|payment|bank|charge|visa|master\s?card|amex|american\s+express|discover)\s*cards?\b|\bcc\b|(?<!${NOT_PAYING_CARD}\s)\bcards?\b`);
+const NAMED_PAYING_CARD = /\b(?:credit|debit|payment|bank|charge)\s*cards?\b/;
+const EXPIRY = /\b(?:expir\w*|exp\b|valid\s+(?:thru|through|until))/;
+const CARD_DETAIL = /\b(?:number|no\b|#|expir\w*|exp\b|valid|zip|postal|billing|cvv|cvc|security|details|info|information|holder)\b/;
+const BANK_CONTEXT = /\b(?:bank|checking|chequing|savings|routing|ach|iban|direct\s+deposit|wire)\b/;
+// A yes-or-no question about cards asks for none ("Do you accept cards?").
+const YES_NO_QUESTION = /^(?:do|does|did|will|would|can|could|are|is|should|may|have|has)\b[^?]*\?$/;
+// Help words that say a card is NOT asked for here: a "never", "do not" or "no" before the ask in the same clause, or the
+// clause saying the card is taken some other way ("at the door", "in person"). Anything else said about a card ("it will be
+// charged", "it is not charged until") leaves the ask an ask.
+const NOT_ASKING_BEFORE = /\b(?:never|not|no|without)\b|n't\b/;
+const ELSEWHERE = /\b(?:separately|in\s+person|at\s+the\s+door|over\s+the\s+phone|by\s+phone)\b|\b(?:is|are)\s+not\s+(?:needed|required|asked\s+for|taken|collected)\b|\b(?:isn't|aren't)\s+(?:needed|required)\b/;
+const CLAUSES = /[.;!?]+(?:\s|$)|,\s|\s[-\u2013\u2014]\s|\bbut\b/;
+function helpAsks(help) {
+  return help.split(CLAUSES).some((clause) => {
+    const at = PAYMENT_ASKS.map((pattern) => clause.search(pattern)).filter((index) => index >= 0);
+    if (!at.length) return false;
+    return !NOT_ASKING_BEFORE.test(clause.slice(0, Math.min(...at))) && !ELSEWHERE.test(clause);
+  });
+}
+// Once a form asks for a card, its bare expiry, billing ZIP and card details questions are that card's too.
+const CARD_COMPANION = /^(?:(?:the\s+|your\s+)?card\s+)?(?:expir\w*|exp\b|valid\s+(?:thru|through|until))|^billing\s+(?:zip|postal|post\s+code)|^(?:your\s+)?card\s*(?:details|information|info)\b/;
+const plain = (value) => String(value ?? "").normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+
+/**
+ * Whether a form question asks for card or bank details.
+ * @param {{ label?: string, help?: string, kind?: string }} question kind as readFormQuestions names them
+ */
+export function asksForPaymentDetails({ label = "", help = "", kind = "text" } = {}) {
+  const words = plain(label);
+  if (!words || YES_NO_QUESTION.test(words)) return false;
+  if (PAYMENT_ASKS.some((pattern) => pattern.test(words))) return true;
+  if (EXPIRY.test(words) && PAYING_CARD.test(words)) return true;
+  if (/\baccount\s*(?:number|no\b|num\b|#)/.test(words) && BANK_CONTEXT.test(words)) return true;
+  const choice = ["select", "radio", "checkbox"].includes(kind);
+  // "Credit Card Billing Zip Code", "Credit card details": a paying card and what is asked about it.
+  if (!choice && NAMED_PAYING_CARD.test(words) && CARD_DETAIL.test(words)) return true;
+  // A box labelled only "Credit card".
+  if (!choice && /^(?:your\s+)?(?:credit|debit|payment|bank)\s*card\s*[:*]?$/.test(words)) return true;
+  if (!choice && /^(?:your\s+)?card\s*(?:details|information|info)\s*[:*]?$/.test(words)) return true;
+  // Help words count when they ask, not when they say a card is taken some other way.
+  const helping = plain(help);
+  return Boolean(helping) && helpAsks(helping);
+}
+
+/** Whether a question is a card's when its form already asks for one: a bare expiry, billing ZIP or card details. */
+export function paymentCompanion({ label = "", kind = "text" } = {}) {
+  const words = plain(label);
+  return Boolean(words) && !["select", "radio", "checkbox"].includes(kind) && !YES_NO_QUESTION.test(words) && CARD_COMPANION.test(words);
+}
+
+// A form control that is a card's or a bank account's by its own markup: the browser's names for a card's parts
+// (autocomplete="cc-number" and the rest), and control names that say one. Used by the website standards.
+export const CARD_AUTOCOMPLETE = /\bcc-(?:number|csc|exp|exp-month|exp-year|name|given-name|family-name|additional-name|type)\b/i;
+export const PAYMENT_CONTROL_NAME = /(?:^|[_\-.\[])(?:card_?(?:number|num|no)|cc_?(?:number|num|exp|csc|cvv)|cvv2?|cvc2?|card_?(?:cvv|cvc|exp\w*|security_?code)|security_?code|routing_?(?:number|num|no)|iban|bank_?account(?:_?(?:number|num|no))?|account_?(?:number|num)_?bank)(?:$|[_\-.\]])/i;
+
+// The Luhn check every card number passes. A row of one digit passes it too and is no card.
+function luhn(digits) {
+  let sum = 0;
+  for (let place = 0; place < digits.length; place += 1) {
+    let value = digits.charCodeAt(digits.length - 1 - place) - 48;
+    if (place % 2) value = value * 2 > 9 ? value * 2 - 9 : value * 2;
+    sum += value;
+  }
+  return sum % 10 === 0 && !/^(\d)\1*$/.test(digits);
+}
+
+/** Whether a value is a card number: 13 to 19 digits, spaces and dashes ignored, passing the Luhn check. */
+export function isCardNumber(value) {
+  const digits = String(value ?? "").trim().replace(/[ -]/g, "");
+  return /^[0-9]{13,19}$/.test(digits) && luhn(digits);
+}
+
+// A run of 13 to 19 digits with single spaces or dashes between them; never a piece of a longer run, and never one
+// written after "+" (an international phone number).
+const DIGIT_RUN = /(?<![\d+]|\d[ -])\d(?:[ -]?\d){12,18}(?!\d|[ -]\d)/g;
+// Words right before a number that say what it is when it is not a card. A member, an order or a ticket only names a
+// number when the number is said ("Member number", "Order #", "Ticket ID"): "Member card 4111..." is a card.
+const NUMBER_WORD = String.raw`\s*(?:number|num\b|no\b\.?|#|id\b)`;
+const NOT_A_CARD_BEFORE = new RegExp(String.raw`(?:\b(?:invoice|tracking|serial|ref|phone|tel|mobile|cell|fax|imei|isbn)\b|\b(?:order|member|membership|confirmation|reference|ticket|policy)${NUMBER_WORD})[^\d\n]{0,12}$`, "i");
+// A short question whose answer is such a number ("Membership number", "Order #"). A long answer is always read.
+const NOT_A_CARD_LABEL = new RegExp(String.raw`\b(?:order|member|membership|invoice|tracking|confirmation|reference|ticket|policy|serial|imei|isbn)${NUMBER_WORD}`, "i");
+
+/** text with every card number in it replaced by PAYMENT_DETAILS_REMOVED, and how many there were. */
+export function withoutCardNumbers(text) {
+  const source = String(text ?? "");
+  let removed = 0;
+  const out = source.replace(DIGIT_RUN, (run, offset) => {
+    if (!isCardNumber(run) || NOT_A_CARD_BEFORE.test(source.slice(Math.max(0, offset - 30), offset))) return run;
+    removed += 1;
+    return PAYMENT_DETAILS_REMOVED;
+  });
+  return { text: out, removed };
+}
+
+// A delivered message's two bodies (buildEmail's text and html) with card details taken out: every card number, and
+// the answer on any row whose question asks for card or bank details. The platform runs this on every message a
+// website hands it, so a website whose own server predates the rule still never has card details emailed or kept.
+// -> { text, html, removed }
+export function withoutPaymentDetailsInEmail({ text = "", html = "" } = {}) {
+  let removed = 0;
+  const cards = (value) => {
+    const result = withoutCardNumbers(value);
+    removed += result.removed;
+    return result.text;
+  };
+  // The rows are ours only above the visitor's fenced message; a line in it that looks like one is the visitor's words.
+  const lines = String(text ?? "").split("\n");
+  const fence = lines.indexOf(MESSAGE_FENCE_OPEN);
+  const rows = lines.map((line, index) => {
+    if (fence >= 0 && index >= fence) return line;
+    const row = /^([^:\n]{1,600}): (.+)$/.exec(line);
+    if (!row || row[2] === PAYMENT_DETAILS_REMOVED || !asksForPaymentDetails({ label: row[1] })) return line;
+    removed += 1;
+    return `${row[1]}: ${PAYMENT_DETAILS_REMOVED}`;
+  }).join("\n");
+  const cells = String(html ?? "").replace(/(<tr><th[^>]*>)([^<]{1,2000})(<\/th><td>)([^<]*)(<\/td><\/tr>)/g, (whole, open, label, middle, value, close) => {
+    if (value === PAYMENT_DETAILS_REMOVED || !asksForPaymentDetails({ label: attributeText(label) })) return whole;
+    removed += 1;
+    return `${open}${label}${middle}${PAYMENT_DETAILS_REMOVED}${close}`;
+  });
+  return { text: cards(rows), html: cards(cells), removed };
+}
+
+// The fields a visitor typed freely, where a card number could be written. Email and phone have their own patterns.
+const FREE_TEXT_FIELDS = ["name", "last_name", "subject", "message", "other_interest", "address_line_1", "address_line_2",
+  "address_city", "address_region", "address_postal"];
+
+// Validated fields with every card number taken out of what the visitor wrote, and every answer to a question that
+// asked for card or bank details already replaced (validateFormSubmission). -> { fields, removed }
+function withoutPaymentDetails(fields) {
+  let removed = 0;
+  const clean = (value) => {
+    const result = withoutCardNumbers(value);
+    removed += result.removed;
+    return result.text;
+  };
+  const out = { ...fields };
+  const copied = Array.isArray(fields.answers);
+  // A copied form's message box is its own long answers, written again from the cleaned answers below.
+  for (const name of FREE_TEXT_FIELDS) {
+    if (copied && name === "message") continue;
+    if (typeof out[name] === "string" && out[name]) out[name] = clean(out[name]);
+  }
+  if (copied) {
+    out.answers = fields.answers.map((answer) => {
+      if (answer.payment) { removed += 1; return answer; }
+      if (["phone", "email"].includes(answer.kind) || (answer.kind !== "textarea" && NOT_A_CARD_LABEL.test(answer.label))) return answer;
+      return { ...answer, value: clean(answer.value) };
+    });
+    out.message = formMessage(out.answers);
+  }
+  return { fields: out, removed };
+}
+
+// ---------------------------------------------------------------------------
 // 1. Field allowlist, types and limits
 // ---------------------------------------------------------------------------
 
@@ -180,7 +370,7 @@ export const FORM_QUESTION_LIMITS = Object.freeze({ questions: 80, label: 600, o
 const FORM_QUESTION_KINDS = new Set(["text", "textarea", "number", "date", "time", "select", "radio", "checkbox", "email", "phone"]);
 const FORM_CORE_FIELDS = Object.freeze({ name: ["name", "last_name"], email: ["email"], phone: ["phone"],
   address: ["address_line_1", "address_line_2", "address_city", "address_region", "address_postal"] });
-const FORM_KEY = /^q_[0-9]{1,3}$/;
+export const FORM_QUESTION_KEY = /^q_[0-9]{1,3}$/;
 export const FORM_ID_PATTERN = /^[a-z0-9-]{1,64}$/;
 
 // The questions a page declares (its form's data-ww-form-questions), checked as strictly as anything else that decides
@@ -197,9 +387,12 @@ export function readFormQuestions(data) {
   }
   const keys = new Set();
   const questions = [];
+  // Questions asking for card or bank details: never asked, never required, and an answer one still brings (a page
+  // served before the rule) is accepted and replaced, never refused, so the visitor's message still goes.
+  const removed = [];
   for (const question of value.questions) {
     const label = typeof question?.label === "string" ? question.label.replace(/\s+/g, " ").trim() : "";
-    if (!FORM_KEY.test(String(question?.key)) || keys.has(question.key) || !FORM_QUESTION_KINDS.has(question.kind)) return null;
+    if (!FORM_QUESTION_KEY.test(String(question?.key)) || keys.has(question.key) || !FORM_QUESTION_KINDS.has(question.kind)) return null;
     if (!label || codePointLength(label) > FORM_QUESTION_LIMITS.label) return null;
     let options;
     if (["select", "radio", "checkbox"].includes(question.kind)) {
@@ -208,10 +401,21 @@ export function readFormQuestions(data) {
       options = question.options;
     }
     keys.add(question.key);
+    if (asksForPaymentDetails({ label, kind: question.kind })) {
+      removed.push({ key: question.key, kind: question.kind, label: sanitizeHeaderValue(label) });
+      continue;
+    }
     questions.push({ key: question.key, kind: question.kind, label: sanitizeHeaderValue(label), required: question.required === true, ...(options ? { options } : {}) });
   }
+  // A form that asks for a card: its bare expiry and billing ZIP questions are that card's too.
+  if (removed.length) {
+    for (const question of questions.filter((item) => paymentCompanion(item))) {
+      questions.splice(questions.indexOf(question), 1);
+      removed.push({ key: question.key, kind: question.kind, label: question.label });
+    }
+  }
   const title = typeof value.title === "string" ? sanitizeHeaderValue(value.title).slice(0, 200) : "";
-  return { title, core, questions };
+  return { title, core, questions, ...(removed.length ? { removed } : {}) };
 }
 
 const ANSWER_PATTERNS = {
@@ -251,8 +455,9 @@ function formAnswer(body, question) {
 // A copied form's submission: its contact fields under the contact rules, its own questions under theirs. Fields it
 // does not declare are refused as on the contact form. The message box is the form's own longest answers.
 function validateFormSubmission(body, questions) {
+  const removed = Array.isArray(questions.removed) ? questions.removed : [];
   const allowed = new Set([HONEYPOT_FIELD, "form", "page", ...Object.keys(questions.core).flatMap((name) => FORM_CORE_FIELDS[name]),
-    ...questions.questions.map((question) => question.key)]);
+    ...questions.questions.map((question) => question.key), ...removed.map((question) => question.key)]);
   for (const key of Object.keys(body)) {
     if (!allowed.has(key)) throw new ContactFormError("unknown_field", "This form sent unexpected data. Reload the page and try again.", null);
   }
@@ -278,19 +483,32 @@ function validateFormSubmission(body, questions) {
   if (fields.phone && !PHONE_PATTERN.test(fields.phone)) throw new ContactFormError("field_pattern", "Enter your phone number using digits only.", "phone");
   if (fields.email) fields.email = normalizeEmail(fields.email, "email");
   const answers = [];
-  for (const question of questions.questions) {
+  const number = (question) => Number(String(question.key).slice(2));
+  for (const question of [...questions.questions, ...removed].sort((a, b) => number(a) - number(b))) {
+    if (removed.includes(question)) {
+      // Whatever came, nothing of it is kept: only that something was there and was removed.
+      const value = Object.hasOwn(body, question.key) ? body[question.key] : "";
+      const given = (Array.isArray(value) ? value : [value]).some((entry) => typeof entry === "string" ? entry.trim() !== "" : entry != null);
+      if (given) answers.push({ label: question.label, value: PAYMENT_DETAILS_REMOVED, long: false, kind: question.kind, payment: true });
+      continue;
+    }
     const answer = formAnswer(body, question);
     if (!answer) {
       if (question.required) throw new ContactFormError("missing_field", `Answer ${question.label}.`, null);
       continue;
     }
-    answers.push({ label: question.label, value: answer, long: question.kind === "textarea" });
+    answers.push({ label: question.label, value: answer, long: question.kind === "textarea", kind: question.kind });
   }
   fields.subject = questions.title;
   fields.answers = answers;
   fields.formTitle = questions.title;
-  fields.message = answers.filter((answer) => answer.long).map((answer) => `${answer.label}:\n${answer.value}`).join("\n\n");
+  fields.message = formMessage(answers);
   return fields;
+}
+
+// A copied form's message box: its long answers, each under its question.
+function formMessage(answers) {
+  return answers.filter((answer) => answer.long).map((answer) => `${answer.label}:\n${answer.value}`).join("\n\n");
 }
 
 // Conservative phone charset. The hyphen is last so it stays literal instead of
@@ -1239,7 +1457,9 @@ export function evaluateSubmission({
     };
   }
 
-  const { fields, honeypotTripped: tripped, byteLength } = validated;
+  const { honeypotTripped: tripped, byteLength } = validated;
+  // Card and bank details are gone before anything is logged, sent or kept; the visitor's answer is the same.
+  const { fields, removed: paymentDetailsRemoved } = withoutPaymentDetails(validated.fields);
   const keys = rateLimitKeys({ ip, email: fields.email, siteId, salt });
 
   const discard = (reason) => ({
@@ -1249,7 +1469,7 @@ export function evaluateSubmission({
     discardReason: reason,
     email: null,
     rateLimit: keys,
-    log: redactSubmission({ fields, honeypotTripped: tripped, outcome: "discard", discardReason: reason, byteLength, rateLimit: keys, salt, includeEmailDomain })
+    log: { ...redactSubmission({ fields, honeypotTripped: tripped, outcome: "discard", discardReason: reason, byteLength, rateLimit: keys, salt, includeEmailDomain }), paymentDetailsRemoved }
   });
 
   if (tripped) return discard("honeypot");
@@ -1271,6 +1491,80 @@ export function evaluateSubmission({
     discardReason: null,
     email,
     rateLimit: keys,
-    log: redactSubmission({ fields, honeypotTripped: false, outcome: "deliver", discardReason: null, byteLength, rateLimit: keys, salt, includeEmailDomain })
+    log: { ...redactSubmission({ fields, honeypotTripped: false, outcome: "deliver", discardReason: null, byteLength, rateLimit: keys, salt, includeEmailDomain }), paymentDetailsRemoved }
   };
+}
+
+// ---------------------------------------------------------------------------
+// Pages served: a copied form asks for no card or bank details
+// ---------------------------------------------------------------------------
+
+// A copied form's page as the website serves it (its Worker, with Cloudflare's HTMLRewriter), with every question
+// that asks for card or bank details taken out: its box, its label, its help words and its line in the form's
+// declared questions. A website built before the rule carries such questions in its pages; this is how the platform
+// stops them being asked without anyone editing the website. The question's empty wrapper stays (it cannot be known
+// for one until its box is read). Anything that is not a page, or has no copied form, passes through unchanged.
+const ATTRIBUTE_ENTITIES = { quot: "\"", amp: "&", lt: "<", gt: ">", apos: "'", nbsp: " " };
+export const attributeText = (value) => String(value ?? "").replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (whole, name) => {
+  const key = name.toLowerCase();
+  if (key[0] !== "#") return Object.hasOwn(ATTRIBUTE_ENTITIES, key) ? ATTRIBUTE_ENTITIES[key] : whole;
+  const code = key[1] === "x" ? parseInt(key.slice(2), 16) : parseInt(key.slice(1), 10);
+  return code > 0 && code < 0x110000 ? String.fromCodePoint(code) : "";
+});
+
+// The keys of the questions in one form's declared data that ask for card or bank details, and the data without them.
+// Null when there are none, or the data is not a copied form's.
+export function paymentQuestionsIn(data) {
+  let value = data;
+  if (typeof value === "string") { try { value = JSON.parse(value); } catch { return null; } }
+  if (!value || typeof value !== "object" || !Array.isArray(value.questions)) return null;
+  const named = value.questions.filter((question) => question && typeof question.label === "string" && FORM_QUESTION_KEY.test(String(question.key)));
+  if (!named.some((question) => asksForPaymentDetails({ label: question.label, kind: question.kind }))) return null;
+  // With one card question, its bare expiry and billing ZIP questions go too.
+  const keys = named.filter((question) => asksForPaymentDetails({ label: question.label, kind: question.kind }) || paymentCompanion(question))
+    .map((question) => question.key);
+  return { keys, data: { ...value, questions: value.questions.filter((question) => !keys.includes(question?.key)) } };
+}
+
+export function withoutPaymentQuestions(response) {
+  if (typeof HTMLRewriter === "undefined" || !response?.ok || !(response.headers.get("content-type") || "").includes("text/html")) return response;
+  let form = null;
+  let section = null;
+  // A control of the form (name="q_7"), or the label, help words or choice that belongs to it (ww-form-<id>-q_7...).
+  const belongs = (element) => {
+    if (!form) return false;
+    if (form.keys.includes(element.getAttribute("name") || "")) return true;
+    const ref = element.getAttribute("for") || element.getAttribute("id") || "";
+    return form.keys.some((key) => new RegExp(`^ww-form-${form.id}-${key}(?:-description|-[0-9]+)?$`).test(ref));
+  };
+  const remove = { element(element) { if (belongs(element)) element.remove(); } };
+  const inside = (selector) => selector.split(",").map((part) => `form[data-ww-form-questions] ${part.trim()}`).join(", ");
+  return new HTMLRewriter()
+    .on("form[data-ww-form-questions]", {
+      element(element) {
+        form = null;
+        const id = element.getAttribute("data-ww-form") || "";
+        const found = paymentQuestionsIn(attributeText(element.getAttribute("data-ww-form-questions")));
+        if (!found || !FORM_ID_PATTERN.test(id)) return;
+        form = { id, keys: found.keys };
+        element.setAttribute("data-ww-form-questions", JSON.stringify(found.data));
+      }
+    })
+    .on(inside("input, select, textarea, label, p"), remove)
+    // A heading or paragraph between the questions that asks for card details ("Credit Card Information", "Please
+    // enter your card number") says the note instead, once: its words are read whole, then kept as written or replaced.
+    .on(inside(".form-item.section p"), {
+      element(element) { section = { title: /\btitle\b/.test(element.getAttribute("class") || ""), words: "" }; },
+      text(chunk) {
+        if (!form || !section) return;
+        section.words += chunk.text;
+        if (!chunk.lastInTextNode) { chunk.remove(); return; }
+        const asks = asksForPaymentDetails({ label: attributeText(section.words) });
+        const said = asks && !section.title && !form.noted;
+        if (said) form.noted = true;
+        chunk.replace(!asks ? section.words : said ? PAYMENT_DETAILS_NOTE : "", { html: !asks });
+        section.words = "";
+      }
+    })
+    .transform(response);
 }
