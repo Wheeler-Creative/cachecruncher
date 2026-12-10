@@ -14,7 +14,12 @@ import { composeCollectionPage } from './collection-pages-site.js';
 // account's documents section (/_account/documents/, customer-documents.js) and its file path (/_account/api/upload, a
 // file of up to 25 MB as itself). The account page says which runtime drew it (data-ww-account-runtime), so the page
 // offers the section only where the website can take the files.
-export const CUSTOMER_RUNTIME_VERSION = 12;
+// 13 (2026-12-10): the member front door's addresses (/_account/dates/, /_account/dates/<id>/, /_account/reply/<id>/,
+// /_account/guests/, /_account/statement/, /_account/membership/, /_account/history/, /_account/apply/, /_account/invitation/ with its token in the fragment) and its
+// three files. Only an account summary that says door: true loads the door (public/member-door.js; an invitation address
+// loads it only when the summary says invitations: true); every other website's account page answers those addresses with the
+// page at /_account/.
+export const CUSTOMER_RUNTIME_VERSION = 13;
 // What a website's pages say they know about bookings (x-ww-scheduler): 1 the Book now menu link and the platform's
 // booking page; 2 the booking page in the website's own look and the pages' booking places; 3 the seat map modules the
 // booking page loads for an event with assigned seats (scheduler/seat-map.js, scheduler/seat-picker.js). The platform asks a
@@ -24,7 +29,7 @@ const privateHeaders = { 'cache-control': 'no-store', 'referrer-policy': 'no-ref
 const escape = text => String(text).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const origins = ['https://jaybirddigital.com', 'https://dev.jaybirddigital.com', 'https://wheelerswebsites-staging.jaybirddigital.workers.dev'];
 // The booking page's bundle is the portal's: its modules and stylesheets are fetched from the platform origin by name.
-const assets = new Set(['customer-account.js', 'customer-account.css', 'customer-documents.js', 'customer-session.js', 'customer-login.js', 'guest-auth.js', 'vendor/supabase-js.mjs', 'scheduler-ui.js', 'booking.js', 'booking-ui.js', 'booking.css',
+const assets = new Set(['customer-account.js', 'customer-account.css', 'customer-documents.js', 'member-door.js', 'member-door.css', 'member-door.words.js', 'customer-session.js', 'customer-login.js', 'guest-auth.js', 'vendor/supabase-js.mjs', 'scheduler-ui.js', 'booking.js', 'booking-ui.js', 'booking.css',
   'booking-site.css', 'scheduler-intake.js', 'scheduler-policy.js', 'scheduler-policy-rules.js', 'scheduler.css', 'portal.css', 'jaybird-logo.png', 'scheduler/seat-map.js', 'scheduler/seat-picker.js', 'scheduler/seat-map.css']);
 // ── Booking partners at the website's own address ──────────────────────────────────────────────────────────────────
 // An outside booking channel (docs/booking-partner-api.md) may call the platform's /booking/v1 or, with the same paths and
@@ -331,16 +336,17 @@ export async function customerAccountRoute(request, env, { siteId, snapshot, sch
   if (path === '/_account/api/upload') return accountUpload(request, env, { siteId, snapshot, url, platformOrigin, reply });
   if (path.startsWith('/_account/api/')) {
     const action = path.slice('/_account/api/'.length);
-    if (!['config', 'account', 'bookings'].includes(action)) return reply('Not found.', 404);
+    // members: the member's front door (src/members/door.js), which answers as unknown while the website has members off.
+    if (!['config', 'account', 'bookings', 'members'].includes(action)) return reply('Not found.', 404);
     // Without customer accounts the website answers only what its booking page asks for.
-    if (!snapshot && action === 'account') return reply('Not found.', 404);
+    if (!snapshot && ['account', 'members'].includes(action)) return reply('Not found.', 404);
     if (!['GET', 'POST'].includes(request.method) || (action === 'config' && request.method !== 'GET')) return reply('Method not allowed.', 405);
     if (request.method === 'POST' && (request.headers.get('origin') !== url.origin || !/^application\/json(?:;|$)/i.test(request.headers.get('content-type') || ''))) return reply('Use this website to access your account.', 403);
     if (!env.CUSTOMER_ACCOUNT_ACTOR_RATE || !env.CUSTOMER_ACCOUNT_SITE_RATE) return reply('Account access is temporarily unavailable.', 503);
     const limits = await Promise.all([env.CUSTOMER_ACCOUNT_ACTOR_RATE.limit({ key: `account:${request.headers.get('cf-connecting-ip') || 'unknown'}` }), env.CUSTOMER_ACCOUNT_SITE_RATE.limit({ key: `account:${siteId}` })]);
     if (limits.some(limit => !limit.success)) return reply('Please wait a moment and try again.', 429);
-    const destination = new URL(action === 'bookings' ? '/api/guest-scheduler' : '/api/customer-account', platformOrigin);
-    for (const key of ['action', 'section', 'cursor']) if (url.searchParams.has(key)) destination.searchParams.set(key, url.searchParams.get(key));
+    const destination = new URL(action === 'bookings' ? '/api/guest-scheduler' : action === 'members' ? '/api/member-door' : '/api/customer-account', platformOrigin);
+    for (const key of ['action', 'section', 'cursor', ...(action === 'members' ? ['eventId', 'from', 'to'] : [])]) if (url.searchParams.has(key)) destination.searchParams.set(key, url.searchParams.get(key));
     if (action === 'config') destination.searchParams.set('action', 'config');
     destination.searchParams.set('siteId', siteId); destination.searchParams.set('siteOrigin', url.origin);
     let body;
@@ -365,7 +371,7 @@ export async function customerAccountRoute(request, env, { siteId, snapshot, sch
     } catch { return reply('Your account is temporarily unavailable.', 503); }
   }
   const booking = /^\/_booking\/?$/.test(path);
-  const account = /^\/_account(?:\/(?:stays|reservations|events|purchases|documents|callback))?\/?$/.test(path) || /^\/_guest-account\/?$/.test(path);
+  const account = /^\/_account(?:\/(?:stays|reservations|events|purchases|documents|callback|guests|membership|history|apply|invitation|(?:dates|reply|statement)(?:\/[A-Za-z0-9_-]{1,80})?))?\/?$/.test(path) || /^\/_guest-account\/?$/.test(path);
   if (!booking && !account) return null;
   if (account && !snapshot) return null;
   if (!['GET', 'HEAD'].includes(request.method)) return reply('Method not allowed.', 405);
@@ -417,10 +423,13 @@ async function accountUpload(request, env, { siteId, snapshot, url, platformOrig
 }
 export function addCustomerAccountNav(response, snapshot, siteId) {
   if (!snapshot || typeof HTMLRewriter === 'undefined') return response;
-  let header = 'pending', content = false, menu = false, nav = false, linked = false, itemClass = '', linkClass = '', itemSeen = false, linkSeen = false, styled = false;
+  // The owner may leave the link out of the menu, or name it (customer-accounts.js). Left out, none is added and the rest
+  // stays: a link of the website's own still opens the sign-in panel, and the shop still knows who is signed in.
+  let header = 'pending', content = false, menu = false, nav = false, linked = snapshot.menuLink === false, itemClass = '', linkClass = '', itemSeen = false, linkSeen = false, styled = false;
+  const label = escape(String(snapshot.menuLabel || '').slice(0, 30) || 'My account');
   const cleanClass = value => String(value || '').split(/\s+/).filter(token => /^[a-zA-Z0-9_-]+$/.test(token)
     && !['active', 'current', 'selected', 'is-active', 'is-current'].includes(token)).join(' ');
-  const link = () => ` <a${linkClass ? ` class="${linkClass}"` : ''} href="/_account/" data-ww-account-link>My account</a>`;
+  const link = () => ` <a${linkClass ? ` class="${linkClass}"` : ''} href="/_account/" data-ww-account-link>${label}</a>`;
   return new HTMLRewriter().on('main, article', { element() { content = true; } })
     .on('header', { element(element) {
       if (header !== 'pending' || content) return;

@@ -1,0 +1,806 @@
+// An event's own page on the website, drawn by the website's own server from the published events copy (events.json):
+// a date, a repeating event (series) and a date of a series each have one. Pure and shared: the platform works out the
+// addresses when it publishes the copy (eventPageAddresses), and every website's Worker draws the page from it
+// (serveEventPage), inside the website's own header, footer and styles (composeCollectionPage), as the events list and
+// the FAQ page are drawn. A page the website itself has at that address (a copied event page) keeps winning.
+//
+// The page reads without a script: picture, title, when (start and end in the event's own zone), the repeating
+// sentence and the next dates, where (with the Map link), a cancelled or moved note, the description, then the event's
+// parts in order (a menu's courses, a schedule's times, people, a place, a seating chart, policy lines, files, photos),
+// the way to reply or buy tickets, and the event's own calendar file. Search engines and link previews read this event,
+// not the home page the design is borrowed from: title, description, canonical, og:, twitter: and JSON-LD Event.
+//
+// Nothing here names a club, a level, a price or a day: every word on the page comes from the copy or from WORDS.
+// docs/collections/event-pages.md.
+
+import { composeCollectionPage } from "./collection-pages-site.js";
+import { richText } from "./collection-render.js";
+import { cleanTarget } from "./newsletter-blocks.js";
+
+export const EVENT_PAGE_LIMITS = Object.freeze({ seriesDates: 5, nextDates: 3, calendarDates: 60, seatingSeats: 1500, slug: 60 });
+
+const escape = (text) => String(text ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+const line = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+// A path the website answers: one or more lowercase-safe segments, each ending in a slash.
+const PAGE_PATH = /^\/(?:[A-Za-z0-9._~%-]+\/){1,6}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAP = /^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=[A-Za-z0-9%._~!*'()-]{1,600}(?:&query_place_id=[A-Za-z0-9%._~-]{1,320})?$/;
+const linkable = (value) => (/^(?:\/(?!\/)|https:\/\/)/.test(String(value || "")) && !/[\s<>"`\\]/.test(String(value)) ? String(value).slice(0, 2000) : "");
+const when = (value) => (Date.parse(value) ? String(value) : "");
+
+/* ------------------------------------------------------------------ *
+ * Addresses (the platform, when it publishes the copy)
+ * ------------------------------------------------------------------ */
+
+// The words of a title as an address segment: "Wine & Cheese Night" -> "wine-cheese-night". The rule the events form
+// has always used for a one-off event's own page (createDetailPage in src/collections/site-data-collections.js).
+export function eventSlug(text, max = EVENT_PAGE_LIMITS.slug) {
+  return String(text || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/g, "");
+}
+
+// An address the owner gave an event that can be its own page: a path on this website with nothing after it, not the
+// home page, the events page, an API or a platform route, and not a file (a flyer at /s/flyer.pdf, a page at
+// /gala.html): the website keeps serving the file there, and the event takes /events/<title>-<id>/ instead.
+function ownPagePath(url, pagePath) {
+  const raw = String(url || "");
+  if (!raw.startsWith("/") || raw.startsWith("//") || /[?#\s]/.test(raw)) return "";
+  if (!raw.endsWith("/") && /\.[A-Za-z0-9]{1,6}$/.test(raw)) return "";
+  const path = raw.endsWith("/") ? raw : `${raw}/`;
+  if (path === "/" || path === pagePath || /^\/(?:api|_[a-z]|images|media)\//i.test(path)) return "";
+  return path;
+}
+
+// The local day and clock of an instant in a zone: { date: "2026-12-14", clock: "1800" }.
+function localOf(instant, timeZone) {
+  try {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: timeZone || "UTC", hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+      .formatToParts(new Date(instant)).map((part) => [part.type, part.value]));
+    return { date: `${parts.year}-${parts.month}-${parts.day}`, clock: `${String(Number(parts.hour) % 24).padStart(2, "0")}${parts.minute}` };
+  } catch { return { date: String(instant).slice(0, 10), clock: String(instant).slice(11, 16).replace(":", "") }; }
+}
+
+// Where each event and each series has its page (docs/collections/event-pages.md, "Addresses"). An address is given once,
+// the first time the event or series is published with a page, and kept (site_events.page_path and
+// site_event_series.page_path, migration 0426): a rename, another event of the same name or a move of the events page
+// never changes it. The first address is the one these rules give (the rule event pages had before addresses were kept,
+// so an event that already existed keeps the address it had):
+// - an event with an address of its own on the website (a copied page; the address the events form gave a new one)
+//   keeps it, when no other event shares it;
+// - a one-off event without one: /events/<title>-<id>/, the address the events form gives a new event's own page;
+// - a series: <events page>/<series-slug>/, the slug unique among the website's series and pages;
+// - a date of a series: <series page>/<YYYY-MM-DD>/, its ORIGINAL local date (series_start, in the date's zone), and
+//   <YYYY-MM-DD-HHMM>/ for a second date that day.
+// An address kept is never given to another. An address the owner changed on purpose (pagePath) leaves the old ones in
+// movedFrom: each answers with a permanent redirect (moved), and so does every date's address under a series' old one.
+// events: [{ id, title, url, seriesId, seriesStart, startAt, timeZone, pagePath?, movedFrom? }];
+// series: [{ id, title, pagePath?, movedFrom? }]; taken: addresses that may not be given (another publish holds them).
+// Returns { events: { id: path }, series: { id: path }, moved: { old: new }, assigned: { events, series } } where assigned
+// lists the addresses given here that were not kept yet. Deterministic: the same rows give the same addresses.
+export function eventPageAddresses({ pagePath = "/events/", events = [], series = [], taken: held = [] } = {}) {
+  const base = PAGE_PATH.test(String(pagePath || "")) ? pagePath : "/events/";
+  const rows = (Array.isArray(events) ? events : []).filter((event) => event && event.id);
+  const groups = [...(Array.isArray(series) ? series : [])].filter((item) => item && item.id).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  const kept = (value) => (PAGE_PATH.test(String(value || "")) && String(value).length <= 400 ? String(value) : "");
+  const taken = new Set([base, ...(Array.isArray(held) ? held : [])]);
+  const out = { events: {}, series: {}, moved: {}, assigned: { events: {}, series: {} } };
+  // The addresses already kept come first: nothing new is given one of them.
+  for (const entry of groups) if (kept(entry.pagePath)) { out.series[entry.id] = kept(entry.pagePath); taken.add(out.series[entry.id]); }
+  for (const event of rows) if (kept(event.pagePath)) taken.add(kept(event.pagePath));
+  const shared = new Map();
+  for (const event of rows) {
+    const own = ownPagePath(event.url, base);
+    if (own) shared.set(own, (shared.get(own) || 0) + 1);
+  }
+  const give = (kind, id, path) => { out[kind][id] = path; out.assigned[kind][id] = path; taken.add(path); };
+  for (const event of rows) {
+    if (kept(event.pagePath)) continue;
+    const own = kept(ownPagePath(event.url, base));
+    if (own && shared.get(own) === 1 && !taken.has(own)) give("events", event.id, own);
+  }
+  for (const entry of groups) {
+    if (out.series[entry.id]) continue;
+    const stem = eventSlug(entry.title) || "event";
+    let slug = stem;
+    for (let n = 2; taken.has(`${base}${slug}/`); n += 1) slug = `${stem.slice(0, EVENT_PAGE_LIMITS.slug - String(n).length - 1)}-${n}`;
+    give("series", entry.id, `${base}${slug}/`);
+  }
+  // A series' page that moved takes its dates' pages with it: a date kept under an old address of its series is now
+  // under the series' address, and the old one redirects.
+  const oldOf = new Map(groups.map((entry) => [entry.id, (Array.isArray(entry.movedFrom) ? entry.movedFrom : []).map(kept).filter((path) => path && path !== out.series[entry.id])]));
+  const underSeries = (event, path) => {
+    const old = (oldOf.get(event.seriesId) || []).find((prefix) => path.startsWith(prefix));
+    return old ? `${out.series[event.seriesId]}${path.slice(old.length)}` : path;
+  };
+  const byDay = new Map();
+  for (const event of [...rows].sort((a, b) => Date.parse(a.seriesStart || a.startAt) - Date.parse(b.seriesStart || b.startAt) || String(a.id).localeCompare(String(b.id)))) {
+    if (kept(event.pagePath)) { out.events[event.id] = event.seriesId && out.series[event.seriesId] ? underSeries(event, kept(event.pagePath)) : kept(event.pagePath); continue; }
+    if (out.events[event.id]) continue;
+    if (event.seriesId && out.series[event.seriesId]) {
+      const local = localOf(event.seriesStart || event.startAt, event.timeZone);
+      const day = `${out.series[event.seriesId]}${local.date}`;
+      const seen = byDay.get(day) || 0;
+      byDay.set(day, seen + 1);
+      // A second date that day adds its time; so does one whose day another date already keeps.
+      let path = seen || taken.has(`${day}/`) ? `${day}-${local.clock}/` : `${day}/`;
+      for (let n = 2; taken.has(path); n += 1) path = `${day}-${local.clock}-${n}/`;
+      give("events", event.id, path);
+    } else {
+      let path = `/events/${eventSlug(event.title) || "event"}-${String(event.id).toLowerCase()}/`;
+      for (let n = 2; taken.has(path); n += 1) path = `/events/${eventSlug(event.title) || "event"}-${String(event.id).toLowerCase()}-${n}/`;
+      give("events", event.id, path);
+    }
+  }
+  // The old addresses, each to where its page is now; never over a page that is somewhere now.
+  const current = new Set([...Object.values(out.events), ...Object.values(out.series)]);
+  for (const entry of groups) for (const old of oldOf.get(entry.id) || []) if (!current.has(old)) out.moved[old] = out.series[entry.id];
+  for (const event of rows) {
+    for (const old of (Array.isArray(event.movedFrom) ? event.movedFrom : []).map(kept)) {
+      if (old && !current.has(old) && out.events[event.id] && old !== out.events[event.id]) out.moved[old] = out.events[event.id];
+    }
+  }
+  return out;
+}
+
+// An address the owner (or a tool) gives an event's or a series' page on purpose: a path of plain words on this
+// website, as "/gala-2027/" or "/events/gala/". Returns the path with its slashes, or "" when it cannot be one.
+export function cleanPageAddress(value) {
+  const raw = String(value ?? "").trim().toLowerCase();
+  if (!raw || /[?#\s]/.test(raw) || raw.startsWith("//")) return "";
+  const segments = raw.replace(/^\/+|\/+$/g, "").split("/");
+  if (!segments.length || segments.length > 6 || segments.some((segment) => !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(segment) || segment.length > 80)) return "";
+  const path = `/${segments.join("/")}/`;
+  if (path.length > 400 || /^\/(?:api|_[a-z0-9-]*|images|media|assets|files|admin|search|sitemap|robots|cart|checkout|orders|account|shop|products|product|collections|categories|newsletter|popups|faq|rsvp)\//.test(path)) return "";
+  return path;
+}
+
+/* ------------------------------------------------------------------ *
+ * Reading the copy (the website's Worker)
+ * ------------------------------------------------------------------ */
+
+const cleanPicture = (value) => {
+  if (!isObject(value)) return null;
+  const src = cleanTarget(value.src);
+  return src && !/^(?:mailto|tel):/i.test(src) ? { src, alt: line(value.alt, 300), caption: line(value.caption, 500) } : null;
+};
+
+// One part's blocks as the page may draw them: every address checked again, every word kept as words.
+function cleanBlocks(blocks) {
+  return (Array.isArray(blocks) ? blocks : []).slice(0, 40).filter(isObject).map((block) => {
+    const kind = String(block.kind || "");
+    if (kind === "heading" || kind === "text") return block.text ? { kind, text: String(block.text).slice(0, 20000) } : null;
+    if (kind === "image") { const picture = cleanPicture(block); return picture ? { kind, ...picture } : null; }
+    if (kind === "button" || kind === "link") {
+      const url = cleanTarget(block.url);
+      return url ? { kind, url, label: line(block.label, 200) } : null;
+    }
+    if (kind === "divider") return { kind };
+    if (kind === "items") {
+      const rows = (Array.isArray(block.rows) ? block.rows : []).slice(0, 60).filter(isObject).map((row) => ({
+        name: line(row.name, 200), detail: line(row.detail, 1000),
+        ...(Number.isInteger(row.price_cents) && row.price_cents >= 0 ? { price: row.price_cents } : {}),
+        tags: (Array.isArray(row.tags) ? row.tags : []).map((tag) => line(tag, 30)).filter(Boolean).slice(0, 12),
+        ...(row.choice_key ? { choice: true } : {})
+      })).filter((row) => row.name);
+      return rows.length ? { kind, title: line(block.title, 200), chooseOne: block.choose_one === true && rows.length > 1, rows } : null;
+    }
+    if (kind === "times") {
+      const rows = (Array.isArray(block.rows) ? block.rows : []).slice(0, 60).filter(isObject)
+        .filter((row) => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(row.time || "")) && line(row.text, 500))
+        .map((row) => ({ time: row.time, end: /^([01]\d|2[0-3]):[0-5]\d$/.test(String(row.end || "")) ? row.end : "", text: line(row.text, 500) }));
+      return rows.length ? { kind, title: line(block.title, 200), rows } : null;
+    }
+    if (kind === "people") {
+      const rows = (Array.isArray(block.rows) ? block.rows : []).slice(0, 60).filter(isObject).map((row) => ({
+        name: line(row.name, 200), role: line(row.role, 200), detail: String(row.detail || "").slice(0, 4000), picture: cleanPicture(row.picture)
+      })).filter((row) => row.name);
+      return rows.length ? { kind, title: line(block.title, 200), rows } : null;
+    }
+    if (kind === "gallery") {
+      const pictures = (Array.isArray(block.pictures) ? block.pictures : []).slice(0, 40).map(cleanPicture).filter(Boolean);
+      return pictures.length ? { kind, title: line(block.title, 200), pictures } : null;
+    }
+    if (kind === "file") {
+      const url = cleanTarget(block.url);
+      return url && !/^(?:mailto|tel):/i.test(url) && line(block.label, 200) ? { kind, url, label: line(block.label, 200) } : null;
+    }
+    if (kind === "place") {
+      const place = isObject(block.place) ? block.place : null;
+      const query = line(place?.query, 200) || line(block.address, 200) || line(block.name, 200);
+      const id = /^[A-Za-z0-9_-]{10,300}$/.test(String(place?.id || "")) ? String(place.id) : "";
+      const map = place && query ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}${id ? `&query_place_id=${encodeURIComponent(id)}` : ""}` : "";
+      const out = { kind, name: line(block.name, 200), address: line(block.address, 500), mapUrl: MAP.test(map) ? map : "" };
+      return out.name || out.address || out.mapUrl ? out : null;
+    }
+    if (kind === "seating") return UUID.test(String(block.map_id || "")) ? { kind, mapId: String(block.map_id).toLowerCase(), note: line(block.note, 500) } : null;
+    if (kind === "rule") return block.text ? { kind, text: String(block.text).slice(0, 2000), mustAccept: block.must_accept === true } : null;
+    return null;
+  }).filter(Boolean);
+}
+
+const cleanPartList = (list, parts) => (Array.isArray(list) ? list : []).filter((entry) => isObject(entry) && !entry.audience && parts[entry.part])
+  .map((entry) => ({ slot: line(entry.slot, 40), part: String(entry.part) }));
+
+// A seating chart as the copy carries it: { name, width, height, stage?, sections: [{ name, tables?: [{ label, x, y, r, seats: [[x, y]] }],
+// rows?: [{ label, seats: [[x, y]] }] }] }. Read only: a picture of the room, never a way to choose a seat.
+function cleanSeating(value) {
+  if (!isObject(value)) return null;
+  const number = (entry) => (Number.isFinite(Number(entry)) ? Math.round(Number(entry) * 10) / 10 : null);
+  const width = number(value.width), height = number(value.height);
+  if (!(width > 0 && height > 0)) return null;
+  const point = (seat) => (Array.isArray(seat) && number(seat[0]) !== null && number(seat[1]) !== null ? [number(seat[0]), number(seat[1])] : null);
+  let count = 0;
+  const sections = (Array.isArray(value.sections) ? value.sections : []).slice(0, 40).filter(isObject).map((section) => {
+    const name = line(section.name, 60);
+    const tables = (Array.isArray(section.tables) ? section.tables : []).slice(0, 200).filter(isObject).map((table) => {
+      const seats = (Array.isArray(table.seats) ? table.seats : []).slice(0, 20).map(point).filter(Boolean);
+      count += seats.length;
+      return number(table.x) === null || number(table.y) === null ? null : { label: line(table.label, 12), x: number(table.x), y: number(table.y), r: Math.max(4, number(table.r) || 4), seats };
+    }).filter(Boolean);
+    const rows = (Array.isArray(section.rows) ? section.rows : []).slice(0, 100).filter(isObject).map((row) => {
+      const seats = (Array.isArray(row.seats) ? row.seats : []).slice(0, 100).map(point).filter(Boolean);
+      count += seats.length;
+      return { label: line(row.label, 12), seats };
+    });
+    return { name, tables, rows };
+  });
+  if (count > EVENT_PAGE_LIMITS.seatingSeats) return null;
+  const stage = isObject(value.stage) && [value.stage.x, value.stage.y, value.stage.w, value.stage.h].every((entry) => number(entry) !== null)
+    ? { x: number(value.stage.x), y: number(value.stage.y), w: number(value.stage.w), h: number(value.stage.h), label: line(value.stage.label, 40) } : null;
+  return { name: line(value.name, 120), width, height, stage, sections, seats: count };
+}
+
+function cleanTickets(value) {
+  if (!isObject(value)) return null;
+  const url = linkable(value.url);
+  const offers = (Array.isArray(value.offers) ? value.offers : []).slice(0, 20).filter(isObject)
+    .filter((offer) => Number.isInteger(offer.price_cents) && offer.price_cents >= 0)
+    .map((offer) => ({ name: line(offer.name, 120), price: offer.price_cents }));
+  return { url, label: line(value.label, 40), closesAt: when(value.closesAt), membersOnly: value.membersOnly === true, offers };
+}
+
+// The copy as far as event pages need it, every value checked; pages.byPath finds a page by its address.
+export function parseEventPages(text) {
+  const none = { enabled: false, page: null, events: [], series: {}, parts: {}, seating: {}, byPath: new Map(), moved: new Map() };
+  let value;
+  try { value = typeof text === "string" ? (text ? JSON.parse(text) : null) : text; } catch { return none; }
+  if (!isObject(value) || value.enabled !== true) return none;
+  const parts = {};
+  for (const [id, part] of Object.entries(isObject(value.parts) ? value.parts : {})) {
+    if (!isObject(part)) continue;
+    const blocks = cleanBlocks(part.blocks);
+    if (blocks.length) parts[id] = { kind: line(part.kind, 40), title: line(part.title, 200), summary: line(part.summary, 500), blocks };
+  }
+  const seating = {};
+  for (const [id, map] of Object.entries(isObject(value.seating) ? value.seating : {})) {
+    const clean = UUID.test(id) ? cleanSeating(map) : null;
+    if (clean) seating[id.toLowerCase()] = clean;
+  }
+  const byPath = new Map();
+  const series = {};
+  for (const [id, entry] of Object.entries(isObject(value.series) ? value.series : {})) {
+    if (!isObject(entry) || !PAGE_PATH.test(String(entry.path || ""))) continue;
+    series[id] = { id, title: line(entry.title, 200), sentence: line(entry.sentence, 300), path: entry.path, featured: entry.featured === true,
+      nextStartAt: when(entry.nextStartAt), parts: cleanPartList(entry.parts, parts), memberParts: entry.memberParts === true };
+    byPath.set(entry.path, { kind: "series", id });
+  }
+  const page = isObject(value.page) && PAGE_PATH.test(String(value.page.path || "")) && line(value.page.label, 40)
+    ? { path: value.page.path, label: line(value.page.label, 40) } : null;
+  const events = (Array.isArray(value.events) ? value.events : []).filter(isObject).map((event) => ({
+    id: String(event.id || ""), title: line(event.title, 200), description: String(event.description || "").slice(0, 10000), location: line(event.location, 500),
+    url: linkable(event.url), path: PAGE_PATH.test(String(event.path || "")) ? event.path : "", mapUrl: MAP.test(String(event.mapUrl || "")) ? event.mapUrl : "",
+    imageUrl: linkable(event.imageUrl), imageCrop: isObject(event.imageCrop) && Number.isFinite(event.imageCrop.x) && Number.isFinite(event.imageCrop.y) ? { x: event.imageCrop.x, y: event.imageCrop.y } : null,
+    startAt: when(event.startAt), endAt: when(event.endAt), allDay: event.allDay === true, timeZone: line(event.timeZone, 100) || "UTC",
+    status: ["confirmed", "tentative", "cancelled"].includes(event.status) ? event.status : "confirmed", seriesId: series[event.seriesId] ? event.seriesId : "",
+    seriesStart: when(event.seriesStart), featured: event.featured === true, uid: line(event.uid, 300), sequence: Number.isInteger(event.sequence) ? event.sequence : 0,
+    updatedAt: when(event.updatedAt), tickets: cleanTickets(event.tickets), parts: cleanPartList(event.parts, parts), memberParts: event.memberParts === true,
+    told: isObject(event.toldByParts) && typeof event.toldByParts.rest === "string" ? event.toldByParts.rest.slice(0, 10000) : null
+  })).filter((event) => event.id && event.title && event.startAt).sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt));
+  for (const event of events) if (event.path && !byPath.has(event.path)) byPath.set(event.path, { kind: "event", id: event.id });
+  // The addresses pages had before the owner changed them on purpose, each to where its page is now (a page that is
+  // somewhere now is never redirected away).
+  const moved = new Map();
+  for (const [from, to] of Object.entries(isObject(value.moved) ? value.moved : {}).slice(0, 5000)) {
+    if (PAGE_PATH.test(from) && PAGE_PATH.test(String(to || "")) && from !== to && !byPath.has(from)) moved.set(from, to);
+  }
+  return { enabled: true, page, siteName: line(value.organizer?.name, 200), currency: /^[A-Z]{3}$/.test(String(value.currency || "")) ? value.currency : "USD",
+    events, series, parts, seating, byPath, moved };
+}
+
+// What an address asks for: an event's page, a series' page, one of their calendar files, a redirect to the address
+// with its slash, a page's old address (moved: where it is now), or null (not an event page: the website answers it,
+// so the address of an event that was removed is the website's own "not found").
+export function eventPageRoute(pathname, pages) {
+  if (!pages?.enabled || !pages.byPath?.size) return null;
+  let path;
+  try { path = decodeURI(String(pathname || "")); } catch { path = String(pathname || ""); }
+  const exact = pages.byPath.get(path);
+  if (exact) return { ...exact, path };
+  if (!path.endsWith("/") && pages.byPath.has(`${path}/`)) return { redirect: `${path}/` };
+  const calendar = path.endsWith("/event.ics") ? path.slice(0, -"event.ics".length) : "";
+  if (calendar) {
+    const found = pages.byPath.get(calendar);
+    if (found) return { ...found, path: calendar, calendar: true };
+  }
+  const moved = movedTo(path, pages) || (!path.endsWith("/") && movedTo(`${path}/`, pages));
+  if (moved) return { moved, path };
+  const movedCalendar = calendar && movedTo(calendar, pages);
+  if (movedCalendar) return { moved: `${movedCalendar}event.ics`, path };
+  return null;
+}
+
+// Where an old address's page is now: the address itself moved, or it was under a series' address that moved (a date's
+// page, by its day). Only to a page the website serves.
+function movedTo(path, pages) {
+  if (!pages.moved?.size) return "";
+  const exact = pages.moved.get(path);
+  if (exact && pages.byPath.has(exact)) return exact;
+  let best = "";
+  for (const from of pages.moved.keys()) if (path.startsWith(from) && from.length > best.length && path !== from) best = from;
+  if (!best) return "";
+  const target = `${pages.moved.get(best)}${path.slice(best.length)}`;
+  return pages.byPath.has(target) ? target : "";
+}
+
+/* ------------------------------------------------------------------ *
+ * Words
+ * ------------------------------------------------------------------ */
+
+const WORDS = {
+  en: { tickets: "Get tickets", closes: "Replies close {date}", members: "Members: sign in to reply", memberParts: "Members see more when signed in",
+    calendar: "Add to calendar", map: "Map", cancelled: "This event has been cancelled.", cancelledDate: "This date has been cancelled.",
+    moved: "Moved from {date}.", next: "Next dates", more: "See all events", repeats: "Repeats", all: "All events",
+    times: "Schedule", seating: "Seating chart", rules: "Please note", downloads: "Files", upcoming: "Coming up", none: "No more dates are scheduled.",
+    agree: "You agree to this when you reply.", chooseOne: "Choose one" },
+  tr: { tickets: "Bilet alın", closes: "Yanıtlar {date} tarihinde kapanır", members: "Üyeler: yanıt vermek için giriş yapın", memberParts: "Üyeler giriş yaptığında daha fazlasını görür",
+    calendar: "Takvime ekle", map: "Harita", cancelled: "Bu etkinlik iptal edildi.", cancelledDate: "Bu tarih iptal edildi.",
+    moved: "{date} tarihinden taşındı.", next: "Sonraki tarihler", more: "Tüm etkinlikleri görün", repeats: "Tekrarlanır", all: "Tüm etkinlikler",
+    times: "Program", seating: "Oturma planı", rules: "Lütfen dikkat", downloads: "Dosyalar", upcoming: "Yaklaşanlar", none: "Planlanmış başka tarih yok.",
+    agree: "Yanıt verdiğinizde bunu kabul edersiniz.", chooseOne: "Birini seçin" },
+  de: { tickets: "Tickets holen", closes: "Anmeldeschluss {date}", members: "Mitglieder: zum Antworten anmelden", memberParts: "Angemeldete Mitglieder sehen mehr",
+    calendar: "Zum Kalender hinzufügen", map: "Karte", cancelled: "Diese Veranstaltung wurde abgesagt.", cancelledDate: "Dieser Termin wurde abgesagt.",
+    moved: "Verschoben vom {date}.", next: "Nächste Termine", more: "Alle Veranstaltungen ansehen", repeats: "Wiederholt sich", all: "Alle Veranstaltungen",
+    times: "Ablauf", seating: "Sitzplan", rules: "Bitte beachten", downloads: "Dateien", upcoming: "Demnächst", none: "Keine weiteren Termine geplant.",
+    agree: "Mit Ihrer Antwort stimmen Sie dem zu.", chooseOne: "Eines zur Wahl" },
+  es: { tickets: "Conseguir entradas", closes: "Las respuestas cierran el {date}", members: "Socios: inicia sesión para responder", memberParts: "Los socios ven más al iniciar sesión",
+    calendar: "Añadir al calendario", map: "Mapa", cancelled: "Este evento se ha cancelado.", cancelledDate: "Esta fecha se ha cancelado.",
+    moved: "Se movió del {date}.", next: "Próximas fechas", more: "Ver todos los eventos", repeats: "Se repite", all: "Todos los eventos",
+    times: "Programa", seating: "Plano de asientos", rules: "Ten en cuenta", downloads: "Archivos", upcoming: "Próximamente", none: "No hay más fechas programadas.",
+    agree: "Al responder aceptas esto.", chooseOne: "Elige uno" },
+  fr: { tickets: "Obtenir des billets", closes: "Réponses jusqu'au {date}", members: "Membres : connectez-vous pour répondre", memberParts: "Les membres connectés en voient plus",
+    calendar: "Ajouter à l'agenda", map: "Plan", cancelled: "Cet événement est annulé.", cancelledDate: "Cette date est annulée.",
+    moved: "Déplacé du {date}.", next: "Prochaines dates", more: "Voir tous les événements", repeats: "Se répète", all: "Tous les événements",
+    times: "Programme", seating: "Plan de salle", rules: "À noter", downloads: "Fichiers", upcoming: "À venir", none: "Aucune autre date n'est prévue.",
+    agree: "En répondant, vous l'acceptez.", chooseOne: "Au choix" }
+};
+export const eventPageWords = (language) => WORDS[String(language || "en").split("-")[0].toLowerCase()] || WORDS.en;
+
+// Plain spaces: some ICU builds put a narrow no-break space before AM and PM, which reads the same and tests differently.
+const plain = (text) => String(text).replace(/[\u202f\u00a0]/g, " ");
+const format = (language, options, instant) => {
+  try { return plain(new Intl.DateTimeFormat(language, options).format(new Date(instant))); } catch { return plain(new Intl.DateTimeFormat("en", options).format(new Date(instant))); }
+};
+
+// "Monday, December 14, 2026" and "6:00 PM – 9:00 PM CST", in the event's own zone; an all-day event is its day.
+export function eventWhen(event, language = "en") {
+  const zone = event.allDay ? "UTC" : event.timeZone || "UTC";
+  const day = { timeZone: zone, weekday: "long", year: "numeric", month: "long", day: "numeric" };
+  const clock = { timeZone: zone, hour: "numeric", minute: "2-digit" };
+  const start = Date.parse(event.startAt), end = event.endAt ? Date.parse(event.endAt) : null;
+  let date = format(language, day, start), time = "";
+  if (!event.allDay) {
+    const zoneName = (instant) => format(language, { ...clock, timeZoneName: "short" }, instant);
+    time = end && end - start < 24 * 3600 * 1000 ? `${format(language, clock, start)} – ${zoneName(end)}` : zoneName(start);
+  }
+  // An all-day event's end is its last day (the platform stores the day itself; the calendar file adds one for DTEND).
+  if (end && (event.allDay || end - start >= 24 * 3600 * 1000) && end >= start) {
+    if (format(language, day, end) !== date) date = `${date} – ${format(language, day, end)}`;
+  }
+  return { date, time };
+}
+const shortDay = (event, language) => format(language, { timeZone: event.allDay ? "UTC" : event.timeZone || "UTC", weekday: "short", month: "short", day: "numeric", ...(event.allDay ? {} : { hour: "numeric", minute: "2-digit" }) }, event.startAt);
+const clockWords = (time, language) => format(language, { timeZone: "UTC", hour: "numeric", minute: "2-digit" }, Date.UTC(2000, 0, 1, Number(time.slice(0, 2)), Number(time.slice(3, 5))));
+const money = (cents, currency, language) => {
+  try { return plain(new Intl.NumberFormat(language, { style: "currency", currency }).format(cents / 100)); } catch { return (cents / 100).toFixed(2); }
+};
+
+/* ------------------------------------------------------------------ *
+ * The page
+ * ------------------------------------------------------------------ */
+
+// The filled button and the coloured band use the website's primary colour only when it also names the colour that
+// reads on it (--color-on-primary): each of --ww-fill-bg and --ww-fill-fg names both, so a website that lacks either
+// leaves both unset (an older or copied website's own CSS) and gets the outlined button and the dark band instead.
+const STYLE = `<style>.ww-event{--ww-fill-bg:color-mix(in srgb,var(--color-primary) 100%,var(--color-on-primary) 0%);--ww-fill-fg:color-mix(in srgb,var(--color-on-primary) 100%,var(--color-primary) 0%);--ww-pill:999px;--ww-r:var(--radius,.4rem);--ww-br:var(--radius,.4rem);--ww-line:var(--color-line,color-mix(in srgb,currentColor 24%,transparent));--ww-tint:color-mix(in srgb,currentColor 6%,transparent);--ww-quiet:var(--color-muted,inherit);--ww-mark:var(--color-accent,var(--color-primary,currentColor));display:block;line-height:1.6;padding:0 0 clamp(2.5rem,6vw,5rem);text-align:left}
+body[class*="button-shape-square"] .ww-event,body[class*="button-shape-square"] .ww-dated{--ww-r:0;--ww-br:0;--ww-pill:0}
+body[class*="button-shape-pill"] .ww-event,body[class*="button-shape-pill"] .ww-dated{--ww-br:999px}
+.ww-event-hero{position:relative;isolation:isolate;display:flex;flex-direction:column;justify-content:flex-end;box-sizing:border-box;min-height:clamp(13rem,26vw,20rem);padding:clamp(2.25rem,5vw,4rem) max(1rem,calc((100% - 66rem)/2)) clamp(1.75rem,4vw,3rem);background:var(--color-surface,var(--ww-tint));border-bottom:1px solid var(--ww-line)}
+.ww-event-hero.has-picture{min-height:clamp(21rem,40vw,30rem);padding-top:clamp(4.5rem,9vw,7rem);color:#fff;background:#1d1c1a;border-bottom:0}
+body.ww-header-overlay .ww-event-hero{padding-top:clamp(9rem,16vw,11.5rem)}body.ww-header-overlay .ww-event-hero.has-picture{min-height:clamp(24rem,44vw,33rem)}
+body.ww-header-overlay .ww-event-hero:not(.has-picture){min-height:clamp(18rem,34vw,26rem);color:var(--ww-fill-fg,#fff);background:var(--ww-fill-bg,#1d1c1a);border-bottom:0}
+.ww-event-hero.has-picture a,body.ww-header-overlay .ww-event-hero a{color:inherit}
+.ww-event-picture{position:absolute;inset:0;z-index:-1;margin:0;overflow:hidden}
+.ww-event-picture img{display:block;width:100%;height:100%;object-fit:cover;border-radius:0}
+.ww-event-picture::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.5) 0,rgba(0,0,0,.3) 28%,rgba(0,0,0,.55) 58%,rgba(0,0,0,.84) 100%)}
+.ww-event .ww-event-hero h1{margin:0 0 1rem;max-width:20ch;font-size:clamp(2.1rem,1.2rem + 4.6vw,4.25rem);line-height:1.04;color:inherit;text-wrap:balance;overflow-wrap:anywhere}
+.ww-event-facts{margin:0;padding:0;list-style:none;display:flex;flex-wrap:wrap;align-items:center;gap:.6rem 1.75rem;font-size:1.05rem}
+.ww-event-facts li{margin:0}.ww-event-when{font-size:clamp(1.1rem,1rem + .5vw,1.35rem);font-weight:700;line-height:1.35}.ww-event-when span{font-weight:400}
+.ww-event-repeats{padding:.2rem .85rem;border:1px solid currentColor;border-radius:var(--ww-pill);font-size:.92rem}
+.ww-event-map,.ww-event-actions a,.ww-event-next a,.ww-event-back a,.ww-event-files a{display:inline-flex;align-items:center;min-height:44px}
+.ww-event a{color:inherit}.ww-event-map,.ww-event-next li>time a,.ww-event-next li>a,.ww-event-next>p a,.ww-event-back a,.ww-event-members a,.ww-event-text a,.ww-event-description a,.ww-event-part p a,.ww-event-closes a{text-decoration:underline;text-decoration-thickness:2px;text-decoration-color:var(--ww-mark);text-underline-offset:.22em}
+.ww-event-map{margin-left:.5rem}
+.ww-event-note{display:inline-block;align-self:flex-start;margin:1.1rem 0 0;padding:.4rem 1rem;border-radius:var(--ww-pill);background:#fff;color:#1d1c1a;font-weight:700;font-size:.95rem}
+.ww-event-wrap{box-sizing:border-box;max-width:68rem;margin:0 auto;padding:0 1rem}
+.ww-event-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;margin:0;padding:1.25rem 0;list-style:none;border-bottom:1px solid var(--ww-line)}
+.ww-event-actions li{margin:0}
+.ww-event-tickets a,.ww-event-button,.ww-dated-tickets a{justify-content:center;padding:.55rem 1.5rem;border:2px solid var(--ww-fill-bg,currentColor);border-radius:var(--ww-br);background:var(--ww-fill-bg,transparent);color:var(--ww-fill-fg,inherit);font-weight:700;text-decoration:none;transition:transform .15s ease}
+.ww-event-tickets a:hover,.ww-event-button:hover,.ww-dated-tickets a:hover{transform:translateY(-1px)}
+.ww-event-tickets a:focus-visible,.ww-event-button:focus-visible,.ww-dated-tickets a:focus-visible,.ww-event-actions a:focus-visible,.ww-event-next a:focus-visible,.ww-event-files a:focus-visible,.ww-event-map:focus-visible{outline:3px solid currentColor;outline-offset:3px}
+.ww-event-actions li:not(.ww-event-tickets):not(.ww-event-closes) a{padding:.5rem 1.2rem;color:inherit;border:1px solid var(--ww-line);border-radius:var(--ww-br);text-decoration:none;font-weight:600}
+.ww-event-actions li:not(.ww-event-tickets):not(.ww-event-closes) a:hover{border-color:currentColor}
+.ww-event-closes{font-size:.95rem;color:var(--ww-quiet)}
+.ww-event-description{max-width:44rem;margin:clamp(2rem,4vw,3rem) 0;font-size:clamp(1.1rem,1.02rem + .35vw,1.3rem);line-height:1.65}.ww-event-description p{margin:0 0 1em}.ww-event-description p:last-child{margin-bottom:0}
+.ww-event-part,.ww-event-next{display:grid;grid-template-columns:minmax(0,1fr);column-gap:clamp(2rem,5vw,4rem);margin:0;padding:clamp(1.75rem,4vw,2.75rem) 0;border-top:1px solid var(--ww-line)}
+.ww-event-description+.ww-event-part,.ww-event-description+.ww-event-next{border-top:1px solid var(--ww-line)}
+.ww-event h2{margin:0 0 1rem;font-size:clamp(1.3rem,1.1rem + .8vw,1.65rem);line-height:1.15;color:inherit}
+.ww-event-part>h2,.ww-event-next>h2{align-self:start}
+.ww-event h3{margin:0 0 .35rem;font-size:1.1rem;line-height:1.3;color:inherit}
+.ww-event-part>h3,.ww-event-part>.ww-event-block-image{margin-top:0}
+.ww-event-part>p.ww-event-summary{margin:-.25rem 0 1.25rem;color:var(--ww-quiet);font-size:1.02rem}
+.ww-event-part>:not(h2),.ww-event-next>:not(h2){min-width:0}
+.ww-event-part>h3,.ww-event-part>p,.ww-event-part>ul,.ww-event-part>div,.ww-event-part>figure,.ww-event-part>hr,.ww-event-part>h4{max-width:44rem}
+.ww-event-part>h3:not(:first-of-type){margin-top:1.75rem}
+.ww-event-part>h3,.ww-event-times+h3{font-size:.82rem;letter-spacing:.14em;text-transform:uppercase;font-weight:700}
+.ww-event-part>p{margin:0 0 1rem}
+@media(min-width:56rem){.ww-event-part,.ww-event-next{grid-template-columns:13rem minmax(0,1fr)}.ww-event-part>:not(h2),.ww-event-next>:not(h2){grid-column:2}.ww-event-part>h2,.ww-event-next>h2{grid-column:1;grid-row:1}}
+.ww-event-items,.ww-event-times,.ww-event-people,.ww-event-gallery,.ww-event-rules,.ww-event-files,.ww-event-next ul{margin:0 0 1rem;padding:0;list-style:none}
+.ww-event-choose-one{margin:.25rem 0 .5rem;font-size:.85rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--ww-quiet)}
+.ww-event-items li{position:relative;display:grid;grid-template-columns:auto 1fr auto;column-gap:.6rem;align-items:baseline;padding:.8rem 0;border-bottom:1px solid var(--ww-line)}
+.ww-event-items li:last-child{border-bottom:0}
+.ww-event-item-name{grid-column:1;font-size:1.12rem;font-weight:700;line-height:1.3}
+.ww-event-item-lead{grid-column:2;align-self:end;height:.55em;border-bottom:2px dotted color-mix(in srgb,currentColor 40%,transparent)}
+.ww-event-item-price{grid-column:3;font-size:1.12rem;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ww-event-item-detail{grid-column:1/-1;margin-top:.15rem;color:var(--ww-quiet)}
+.ww-event-item-tags{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.45rem}
+.ww-event-item-tags span{padding:.05rem .6rem;border:1px solid var(--ww-line);border-radius:var(--ww-pill);font-size:.8rem;letter-spacing:.03em}
+.ww-event-times{position:relative;margin-left:.45rem;border-left:2px solid var(--ww-line)}
+.ww-event-times li{position:relative;display:grid;grid-template-columns:7.5rem minmax(0,1fr);gap:0 1rem;padding:.55rem 0 .55rem 1.5rem}
+.ww-event-times li::before{content:"";position:absolute;left:-.42rem;top:1.05rem;width:.7rem;height:.7rem;border-radius:50%;background:var(--color-canvas,Canvas);border:2px solid var(--ww-mark)}
+.ww-event-times time{font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}.ww-event-to{display:block;font-size:.88rem;color:var(--ww-quiet)}.ww-event-to time{font-weight:400}
+.ww-event-time-text{font-size:1.08rem}
+.ww-event-people{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,17rem),1fr));gap:1rem}
+.ww-event-people li{display:grid;grid-template-columns:minmax(0,1fr);gap:0 1rem;align-content:start;padding:1rem;border:1px solid var(--ww-line);border-radius:var(--ww-r);background:var(--color-surface,transparent)}
+.ww-event-people li.has-picture{grid-template-columns:5.5rem minmax(0,1fr)}.ww-event-people li.has-picture>img{grid-row:1/span 3}
+.ww-event-people img{display:block;width:100%;aspect-ratio:1;object-fit:cover;border-radius:var(--ww-r)}
+.ww-event-people h3{margin:.1rem 0 0;font-size:1.15rem}.ww-event-person-role{margin:0;color:var(--ww-quiet);font-size:.95rem}.ww-event-person-detail{margin:.5rem 0 0;font-size:.97rem;grid-column:1/-1}.ww-event-people li.has-picture .ww-event-person-detail{grid-column:2}
+.ww-event-person-detail p{margin:0 0 .5em}.ww-event-person-detail p:last-child{margin:0}
+.ww-event-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,11rem),1fr));gap:.75rem}.ww-event-gallery img{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:var(--ww-r)}
+.ww-event figure{margin:0}.ww-event figcaption{margin-top:.4rem;font-size:.9rem;color:var(--ww-quiet)}.ww-event-block-image img{display:block;max-width:100%;height:auto;border-radius:var(--ww-r)}
+.ww-event-rules li{margin:0 0 .6rem;padding:.2rem 0 .2rem 1.1rem;border-left:3px solid var(--ww-mark)}
+.ww-event-rule-agree{display:block;margin-top:.1rem;font-size:.85rem;font-weight:600;letter-spacing:.02em;color:var(--ww-quiet)}
+.ww-event-place{max-width:26rem;margin-bottom:1rem;padding:1.1rem 1.25rem;border:1px solid var(--ww-line);border-radius:var(--ww-r);background:var(--color-surface,transparent)}.ww-event-place p{margin:0}
+.ww-event-place p>.ww-event-map{margin:.6rem 0 0;padding:.4rem 1.1rem;border:1px solid var(--ww-line);border-radius:var(--ww-br);color:inherit;text-decoration:none;font-weight:600}
+.ww-event-seating{max-width:44rem;padding:1rem;border:1px solid var(--ww-line);border-radius:var(--ww-r);background:var(--color-surface,transparent)}
+.ww-event-seating svg{display:block;width:100%;height:auto;max-height:22rem;color:inherit}.ww-event-seating .ww-seat{fill:none;stroke:currentColor;stroke-width:1.5}
+.ww-event-seating .ww-seat-table{fill:color-mix(in srgb,var(--ww-mark) 16%,transparent);stroke:currentColor;stroke-width:1.5}.ww-event-seating text{fill:currentColor;font:600 11px system-ui,sans-serif;text-anchor:middle;dominant-baseline:central}
+.ww-event-seating .ww-seat-stage{fill:color-mix(in srgb,var(--ww-mark) 24%,transparent);stroke:currentColor}.ww-event-seating figcaption{margin-top:.75rem;text-align:center}
+.ww-event-files a{gap:.75rem;padding:.4rem 1.1rem;color:inherit;border:1px solid var(--ww-line);border-radius:var(--ww-br);font-weight:600;text-decoration:none}.ww-event-files a::after{content:"\\2193" / "";font-weight:400}.ww-event-files a:hover{border-color:currentColor}
+.ww-event-next ul{border-top:0}.ww-event-next li{display:flex;flex-wrap:wrap;align-items:center;gap:.1rem 1.25rem;padding:.35rem 0;border-bottom:1px solid var(--ww-line)}
+.ww-event-next li>time{flex:0 1 14rem;font-weight:700;font-size:1.08rem}.ww-event-next li>span{color:var(--ww-quiet);flex:1 1 auto}
+.ww-event-next li>a{font-weight:600}.ww-event-next .ww-event-next-cancelled{text-decoration:line-through}.ww-event-next>p{margin:.5rem 0 0}
+.ww-event-members{margin:0;padding:1.25rem 0;border-top:1px solid var(--ww-line)}.ww-event-members a{display:inline-flex;align-items:center;min-height:44px;font-weight:600}
+.ww-event-back{margin:0;padding-top:1.5rem;border-top:1px solid var(--ww-line)}.ww-event-back a::before{content:"\\2190" / "";margin-right:.5rem}
+.ww-event-part hr{border:0;border-top:1px solid var(--ww-line);margin:1.5rem 0}
+@media(prefers-reduced-motion:reduce){.ww-event-tickets a,.ww-event-button,.ww-dated-tickets a{transition:none}.ww-event-tickets a:hover,.ww-event-button:hover,.ww-dated-tickets a:hover{transform:none}}
+@media(max-width:560px){.ww-event-times li{grid-template-columns:6.25rem minmax(0,1fr);gap:0 .75rem}.ww-event-actions{flex-direction:column;align-items:stretch}.ww-event-actions li a{display:flex;justify-content:center}.ww-event-closes{text-align:center}.ww-event-facts{gap:.4rem 1rem}}</style>`;
+
+// The owner's description: plain words as they wrote them, paragraphs kept.
+const paragraphs = (text) => String(text || "").replace(/\r\n?/g, "\n").split(/\n{2,}/).map((part) => part.trim()).filter(Boolean)
+  .map((part) => `<p>${escape(part).replace(/\n/g, "<br>")}</p>`).join("");
+
+const pictureMarkup = (picture, className = "") => `<figure${className ? ` class="${className}"` : ""}><img src="${escape(picture.src)}" alt="${escape(picture.alt)}" loading="lazy" decoding="async">${picture.caption ? `<figcaption>${escape(picture.caption)}</figcaption>` : ""}</figure>`;
+
+function seatingSvg(map, label) {
+  const R = 9;
+  const shapes = [];
+  if (map.stage) shapes.push(`<rect class="ww-seat-stage" x="${map.stage.x}" y="${map.stage.y}" width="${map.stage.w}" height="${map.stage.h}" rx="6"/><text x="${map.stage.x + map.stage.w / 2}" y="${map.stage.y + map.stage.h / 2}">${escape(map.stage.label)}</text>`);
+  for (const section of map.sections) {
+    for (const table of section.tables) {
+      shapes.push(`<circle class="ww-seat-table" cx="${table.x}" cy="${table.y}" r="${table.r}"/>${table.label ? `<text x="${table.x}" y="${table.y}">${escape(table.label)}</text>` : ""}`);
+      for (const [x, y] of table.seats) shapes.push(`<circle class="ww-seat" cx="${x}" cy="${y}" r="${R}"/>`);
+    }
+    for (const row of section.rows) {
+      if (row.seats[0] && row.label) shapes.push(`<text x="${row.seats[0][0] - R - 9}" y="${row.seats[0][1]}">${escape(row.label)}</text>`);
+      for (const [x, y] of row.seats) shapes.push(`<circle class="ww-seat" cx="${x}" cy="${y}" r="${R}"/>`);
+    }
+  }
+  // The drawing is cropped to what it holds (a map's canvas is often far larger than its seats), with a margin.
+  const spots = [];
+  if (map.stage) spots.push([map.stage.x, map.stage.y], [map.stage.x + map.stage.w, map.stage.y + map.stage.h]);
+  for (const section of map.sections) {
+    for (const table of section.tables) { spots.push([table.x - table.r, table.y - table.r], [table.x + table.r, table.y + table.r]); for (const [x, y] of table.seats) spots.push([x - R, y - R], [x + R, y + R]); }
+    for (const row of section.rows) for (const [x, y] of row.seats) spots.push([x - R - (row.label ? 26 : 0), y - R], [x + R, y + R]);
+  }
+  const pad = 14;
+  const left = spots.length ? Math.max(0, Math.min(...spots.map(([x]) => x)) - pad) : 0, top = spots.length ? Math.max(0, Math.min(...spots.map(([, y]) => y)) - pad) : 0;
+  const right = spots.length ? Math.min(map.width, Math.max(...spots.map(([x]) => x)) + pad) : map.width, bottom = spots.length ? Math.min(map.height, Math.max(...spots.map(([, y]) => y)) + pad) : map.height;
+  return `<svg viewBox="${left} ${top} ${right - left} ${bottom - top}" role="img" aria-label="${escape(label)}" focusable="false">${shapes.join("")}</svg>`;
+}
+
+// One part, drawn: its title as the section's heading, each block in its own markup. Policy lines that follow one
+// another are one list. A course the owner marked choose_one is a group of which a guest has one ("Choose one").
+function partMarkup(part, pages, { language, words, id }) {
+  const out = [];
+  let rules = [];
+  const flushRules = () => {
+    if (!rules.length) return;
+    out.push(`<ul class="ww-event-rules">${rules.map((rule) => `<li>${escape(rule.text).replace(/\n/g, "<br>")}${rule.mustAccept ? `<span class="ww-event-rule-agree">${escape(words.agree)}</span>` : ""}</li>`).join("")}</ul>`);
+    rules = [];
+  };
+  for (const block of part.blocks) {
+    if (block.kind === "rule") { rules.push(block); continue; }
+    flushRules();
+    if (block.kind === "heading") out.push(`<h3>${escape(block.text)}</h3>`);
+    else if (block.kind === "text") out.push(richText(block.text, { headings: ["h3", "h4"] }));
+    else if (block.kind === "image") out.push(pictureMarkup(block, "ww-event-block-image"));
+    else if (block.kind === "button") out.push(`<p><a class="ww-event-button" href="${escape(block.url)}">${escape(block.label || block.url)}</a></p>`);
+    else if (block.kind === "link") out.push(`<p><a href="${escape(block.url)}">${escape(block.label || block.url)}</a></p>`);
+    else if (block.kind === "divider") out.push("<hr>");
+    else if (block.kind === "items") {
+      const one = block.chooseOne ? `<p class="ww-event-choose-one">${escape(words.chooseOne)}</p>` : "";
+      out.push(`${block.title ? `<h3>${escape(block.title)}</h3>` : ""}${one}<ul class="ww-event-items${block.chooseOne ? " ww-event-items-one" : ""}"${block.chooseOne ? ` role="list" aria-label="${escape(`${block.title ? `${block.title}: ` : ""}${words.chooseOne}`)}"` : ""}>`
+        + block.rows.map((row) => `<li><span class="ww-event-item-name">${escape(row.name)}</span>${row.price !== undefined ? `<span class="ww-event-item-lead" aria-hidden="true"></span><span class="ww-event-item-price">${escape(money(row.price, pages.currency, language))}</span>` : ""}`
+          + `${row.detail ? `<span class="ww-event-item-detail">${escape(row.detail)}</span>` : ""}${row.tags.length ? `<span class="ww-event-item-tags">${row.tags.map((tag) => `<span>${escape(tag.replace(/[_-]+/g, " "))}</span>`).join("")}</span>` : ""}</li>`).join("")
+        + "</ul>");
+    } else if (block.kind === "times") {
+      out.push(`${block.title ? `<h3>${escape(block.title)}</h3>` : ""}<ul class="ww-event-times">`
+        + block.rows.map((row) => `<li><span><time>${escape(clockWords(row.time, language))}</time>${row.end ? `<span class="ww-event-to"> – <time>${escape(clockWords(row.end, language))}</time></span>` : ""}</span><span class="ww-event-time-text">${escape(row.text)}</span></li>`).join("") + "</ul>");
+    } else if (block.kind === "people") {
+      out.push(`${block.title ? `<h3>${escape(block.title)}</h3>` : ""}<ul class="ww-event-people">`
+        + block.rows.map((row) => `<li${row.picture ? ' class="has-picture"' : ""}>${row.picture ? `<img src="${escape(row.picture.src)}" alt="${escape(row.picture.alt || row.name)}" loading="lazy" decoding="async">` : ""}`
+          + `<h3>${escape(row.name)}</h3>${row.role ? `<p class="ww-event-person-role">${escape(row.role)}</p>` : ""}${row.detail ? `<div class="ww-event-person-detail">${paragraphs(row.detail)}</div>` : ""}</li>`).join("") + "</ul>");
+    } else if (block.kind === "gallery") {
+      out.push(`${block.title ? `<h3>${escape(block.title)}</h3>` : ""}<ul class="ww-event-gallery">${block.pictures.map((picture) => `<li>${pictureMarkup(picture)}</li>`).join("")}</ul>`);
+    } else if (block.kind === "file") {
+      out.push(`<ul class="ww-event-files"><li><a href="${escape(block.url)}">${escape(block.label)}</a></li></ul>`);
+    } else if (block.kind === "place") {
+      out.push(`<div class="ww-event-place">${block.name ? `<p><strong>${escape(block.name)}</strong></p>` : ""}${block.address ? `<p>${escape(block.address)}</p>` : ""}`
+        + `${block.mapUrl ? `<p><a class="ww-event-map" href="${escape(block.mapUrl)}" target="_blank" rel="noopener" aria-label="${escape(`${words.map}: ${block.name || block.address || part.title}`)}">${escape(words.map)}</a></p>` : ""}</div>`);
+    } else if (block.kind === "seating") {
+      const map = pages.seating[block.mapId];
+      if (map) out.push(`<figure class="ww-event-seating">${seatingSvg(map, `${words.seating}: ${map.name || part.title}`)}${block.note ? `<figcaption>${escape(block.note)}</figcaption>` : ""}</figure>`);
+      else if (block.note) out.push(`<p>${escape(block.note)}</p>`);
+    }
+  }
+  flushRules();
+  if (!out.length) return "";
+  return `<section class="ww-event-part ww-event-part-${escape(String(part.kind || "part").replace(/[^a-z0-9_-]/gi, ""))}" aria-labelledby="${id}"><h2 id="${id}">${escape(part.title)}</h2>`
+    + `${part.summary ? `<p class="ww-event-summary">${escape(part.summary)}</p>` : ""}${out.join("")}</section>`;
+}
+
+// An all-day event runs to the end of its last day (endAt is that day itself).
+const stillOn = (event, now) => Date.parse(event.endAt || event.startAt) + (event.allDay ? 24 * 3600 * 1000 : 0) >= now;
+const datesOf = (pages, seriesId) => pages.events.filter((event) => event.seriesId === seriesId);
+
+// The way to reply: the event's tickets link under the owner's word for it, its deadline, and for an event whose kinds
+// are for members only, the sign-in link. Only while the event is still to come and not cancelled.
+function actions(event, { words, language, calendar, now }) {
+  const out = [];
+  const tickets = event.tickets;
+  if (tickets && event.status !== "cancelled" && stillOn(event, now)) {
+    if (tickets.membersOnly) out.push(`<li class="ww-event-tickets"><a href="/_account/" data-ww-event-members>${escape(words.members)}</a></li>`);
+    else if (tickets.url) out.push(`<li class="ww-event-tickets"><a href="${escape(tickets.url)}" data-ww-event-tickets>${escape(tickets.label || words.tickets)}</a></li>`);
+    if ((tickets.url || tickets.membersOnly) && tickets.closesAt && Date.parse(tickets.closesAt) > now) {
+      const date = format(language, { timeZone: event.timeZone || "UTC", weekday: "short", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" }, tickets.closesAt);
+      out.push(`<li class="ww-event-closes">${escape(words.closes.replace("{date}", date))}</li>`);
+    }
+  }
+  if (calendar) out.push(`<li><a href="${escape(calendar)}" data-ww-event-calendar-file>${escape(words.calendar)}</a></li>`);
+  return out.length ? `<ul class="ww-event-actions">${out.join("")}</ul>` : "";
+}
+
+// The JSON-LD for one date: what search engines show for the event itself. Offers only when the copy says the prices
+// are public (tickets.offers holds only kinds anyone may buy). No availability: the copy does not know what is sold out.
+function eventSchema(event, pages, { origin, path, description }) {
+  const absolute = (value) => (value ? new URL(value, `${origin}/`).href : undefined);
+  const moved = event.seriesStart && event.startAt && Date.parse(event.seriesStart) !== Date.parse(event.startAt);
+  const schema = {
+    "@context": "https://schema.org", "@type": "Event", name: event.title,
+    startDate: event.allDay ? event.startAt.slice(0, 10) : event.startAt,
+    ...(event.endAt ? { endDate: event.allDay ? event.endAt.slice(0, 10) : event.endAt } : {}),
+    eventStatus: `https://schema.org/${event.status === "cancelled" ? "EventCancelled" : moved ? "EventRescheduled" : "EventScheduled"}`,
+    eventAttendanceMode: "https://schema.org/OfflineEventAttendanceMode",
+    url: absolute(path),
+    ...(event.location ? { location: { "@type": "Place", name: event.location, address: event.location } } : {}),
+    ...(event.imageUrl ? { image: [absolute(event.imageUrl)] } : {}),
+    ...(description ? { description } : {}),
+    ...(pages.siteName ? { organizer: { "@type": "Organization", name: pages.siteName, url: `${origin}/` } } : {})
+  };
+  const offers = event.tickets && !event.tickets.membersOnly && event.tickets.url ? event.tickets.offers : [];
+  if (offers.length) {
+    schema.offers = offers.map((offer) => ({ "@type": "Offer", ...(offer.name ? { name: offer.name } : {}), price: (offer.price / 100).toFixed(2), priceCurrency: pages.currency,
+      url: absolute(event.tickets.url), ...(event.tickets.closesAt ? { validThrough: event.tickets.closesAt } : {}) }));
+  }
+  return schema;
+}
+
+const summaryOf = (text) => {
+  const words = String(text || "").replace(/\s+/g, " ").trim();
+  if (words.length <= 300) return words;
+  const cut = words.slice(0, 297);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), 200))}…`;
+};
+
+// The page for a date or a series: { head, body, title, summary, image, schema }. route: from eventPageRoute.
+export function renderEventFragment(pages, route, { language = "en", now = Date.now(), origin = "" } = {}) {
+  const words = eventPageWords(language);
+  const series = route.kind === "series" ? pages.series[route.id] : null;
+  const event = route.kind === "event" ? pages.events.find((entry) => entry.id === route.id) : null;
+  if (!series && !event) return null;
+  const owner = series || pages.series[event.seriesId] || null;
+  const dates = owner ? datesOf(pages, owner.id) : [];
+  const coming = dates.filter((entry) => stillOn(entry, now) && entry.status !== "cancelled");
+  // A series' page shows its next date's picture, place and words; with none to come, its last date's.
+  const lead = event || coming[0] || dates[dates.length - 1] || null;
+  if (!lead) return null;
+  const title = series ? series.title || lead.title : event.title;
+  const path = series ? series.path : event.path;
+  const facts = [];
+  const nextUp = series ? coming[0] : event;
+  if (nextUp) {
+    const { date, time } = eventWhen(nextUp, language);
+    facts.push(`<li class="ww-event-when"><time datetime="${escape(nextUp.startAt)}">${escape(date)}</time>${time ? `<br><span>${escape(time)}</span>` : ""}</li>`);
+  }
+  if (owner?.sentence) facts.push(`<li class="ww-event-repeats"><span>${escape(words.repeats)}:</span> ${escape(owner.sentence)}</li>`);
+  if (lead.location || lead.mapUrl) facts.push(`<li class="ww-event-where">${escape(lead.location)}${lead.mapUrl ? `<a class="ww-event-map" href="${escape(lead.mapUrl)}" target="_blank" rel="noopener" aria-label="${escape(`${words.map}: ${lead.location || title}`)}" data-ww-event-map>${escape(words.map)}</a>` : ""}</li>`);
+  let note = "";
+  if (event?.status === "cancelled") note = owner ? words.cancelledDate : words.cancelled;
+  else if (event?.seriesStart && Date.parse(event.seriesStart) !== Date.parse(event.startAt)) note = words.moved.replace("{date}", shortDay({ ...event, startAt: event.seriesStart }, language));
+  const picture = lead.imageUrl ? `<figure class="ww-event-picture"><img src="${escape(lead.imageUrl)}" alt="" decoding="async" fetchpriority="high"></figure>` : "";
+  const calendar = `${path}event.ics`;
+  const reply = series ? (coming[0] ? actions(coming[0], { words, language, calendar, now }) : actions({ ...lead, tickets: null }, { words, language, calendar, now })) : actions(event, { words, language, calendar, now });
+  // The next dates: on a series' page up to five, each with its own page and tickets; on a date's page, the dates after it.
+  const after = series ? coming.slice(0, EVENT_PAGE_LIMITS.seriesDates)
+    : owner ? coming.filter((entry) => entry.id !== event.id && Date.parse(entry.startAt) > Date.parse(event.startAt)).slice(0, EVENT_PAGE_LIMITS.nextDates) : [];
+  const nextDates = owner ? `<section class="ww-event-next" aria-labelledby="ww-event-next"><h2 id="ww-event-next">${escape(words.next)}</h2>`
+    + (after.length ? `<ul>${after.map((entry) => {
+      const label = shortDay(entry, language);
+      const link = entry.path ? `<a href="${escape(entry.path)}">${escape(label)}</a>` : escape(label);
+      const named = entry.title !== (owner.title || title) ? ` <span>${escape(entry.title)}</span>` : "";
+      const tickets = entry.tickets?.url && !entry.tickets.membersOnly ? ` <a href="${escape(entry.tickets.url)}" aria-label="${escape(`${entry.tickets.label || words.tickets}: ${label}`)}">${escape(entry.tickets.label || words.tickets)}</a>` : "";
+      return `<li><time datetime="${escape(entry.startAt)}">${link}</time>${named}${tickets}</li>`;
+    }).join("")}</ul>` : `<p>${escape(words.none)}</p>`)
+    + `${!series && owner.path ? `<p><a href="${escape(owner.path)}">${escape(owner.title || title)}</a></p>` : ""}</section>` : "";
+  // Each date carries what it shows, already resolved (a date's own menu in place of the usual one, a hidden slot gone).
+  const partList = series ? series.parts : event.parts;
+  const partsMarkup = partList.map((entry, index) => partMarkup(pages.parts[entry.part], pages, { language, words, id: `ww-event-part-${index + 1}` })).join("");
+  const memberNote = (series ? series.memberParts : event.memberParts) ? `<p class="ww-event-members"><a href="/_account/" data-ww-event-members>${escape(words.memberParts)}</a></p>` : "";
+  const back = pages.page ? `<p class="ww-event-back"><a href="${escape(pages.page.path)}">${escape(pages.page.label || words.all)}</a></p>` : "";
+  // A description told by the parts shown below it (the menu or schedule that was in its words) is drawn as the words
+  // left over; with no parts on the page it is drawn whole.
+  const shownWords = partList.length && typeof lead.told === "string" ? lead.told : lead.description;
+  const description = shownWords ? `<div class="ww-event-description">${paragraphs(shownWords)}</div>` : "";
+  // The top of the page is one band: the picture behind the title, the day, the place and any note. The rest sits in a
+  // column under it (the band is the page's own, so a website whose header lies over its pages still has a header to read).
+  const body = `<article class="ww-event" data-ww-event-page="${escape(route.kind)}"><div class="ww-event-hero${picture ? " has-picture" : ""}">${picture}<h1>${escape(title)}</h1>`
+    + (facts.length ? `<ul class="ww-event-facts">${facts.join("")}</ul>` : "")
+    + (note ? `<p class="ww-event-note" role="note">${escape(note)}</p>` : "")
+    + `</div><div class="ww-event-wrap">` + reply + description + (series ? nextDates : "") + partsMarkup + memberNote + (series ? "" : nextDates) + back + "</div></article>";
+  const summary = summaryOf(lead.description) || [title, nextUp ? eventWhen(nextUp, language).date : "", lead.location].filter(Boolean).join(" · ");
+  const listed = series ? coming.slice(0, EVENT_PAGE_LIMITS.seriesDates) : [event];
+  const schemas = listed.map((entry) => eventSchema(entry, pages, { origin, path: entry.path || path, description: summaryOf(entry.description || lead.description) }));
+  // The owner's crop of the picture, as a rule of the page's own: a website's pages take no style attributes.
+  const crop = picture && lead.imageCrop ? `<style>.ww-event-picture img{object-position:${Math.max(0, Math.min(100, lead.imageCrop.x))}% ${Math.max(0, Math.min(100, lead.imageCrop.y))}%}</style>` : "";
+  return { head: STYLE + crop, body, title, summary, image: lead.imageUrl, schema: schemas.length === 1 ? schemas[0] : schemas.length ? schemas : null };
+}
+
+/* ------------------------------------------------------------------ *
+ * The event's own calendar file
+ * ------------------------------------------------------------------ */
+
+const icsText = (value) => String(value ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r\n?|\n/g, "\\n");
+const icsStamp = (value) => new Date(value).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+const icsDay = (value) => String(value).slice(0, 10).replace(/-/g, "");
+function fold(text) {
+  const bytes = new TextEncoder();
+  const out = [];
+  let lineText = "";
+  for (const char of text) {
+    if (bytes.encode(lineText + char).length > (out.length ? 74 : 75)) { out.push(lineText); lineText = char; } else lineText += char;
+  }
+  out.push(lineText);
+  return out.join("\r\n ");
+}
+
+// One VEVENT for each date (a series' file: its dates still to come). Each date keeps the UID the calendar feed gives
+// it, so adding one date and subscribing to the whole feed never shows a date twice under two names.
+export function eventCalendarFile(pages, route, { origin = "", now = Date.now() } = {}) {
+  const series = route.kind === "series" ? pages.series[route.id] : null;
+  const list = series ? datesOf(pages, series.id).filter((event) => stillOn(event, now)).slice(0, EVENT_PAGE_LIMITS.calendarDates)
+    : pages.events.filter((event) => event.id === route.id);
+  if (!list.length) return null;
+  const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Jaybird Digital//Event page//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH"];
+  for (const event of list) {
+    // RFC 5545: an all-day DTEND is the day after the last day (the stored endAt is the last day itself).
+    const end = event.allDay ? new Date(Math.max(Date.parse(event.endAt || event.startAt), Date.parse(event.startAt)) + 24 * 3600 * 1000).toISOString() : event.endAt || "";
+    lines.push("BEGIN:VEVENT", `UID:${icsText(event.uid || `${event.id}@event`)}`, `DTSTAMP:${icsStamp(event.updatedAt || event.startAt)}`,
+      event.allDay ? `DTSTART;VALUE=DATE:${icsDay(event.startAt)}` : `DTSTART:${icsStamp(event.startAt)}`,
+      ...(end ? [event.allDay ? `DTEND;VALUE=DATE:${icsDay(end)}` : `DTEND:${icsStamp(end)}`] : []),
+      `SUMMARY:${icsText(event.title)}`, ...(event.description ? [`DESCRIPTION:${icsText(event.description.slice(0, 2000))}`] : []),
+      ...(event.location ? [`LOCATION:${icsText(event.location)}`] : []), ...(event.path && origin ? [`URL:${new URL(event.path, `${origin}/`).href}`] : []),
+      `STATUS:${event.status === "cancelled" ? "CANCELLED" : event.status === "tentative" ? "TENTATIVE" : "CONFIRMED"}`, `SEQUENCE:${event.sequence}`, "END:VEVENT");
+  }
+  lines.push("END:VCALENDAR");
+  return `${lines.map(fold).join("\r\n")}\r\n`;
+}
+
+/* ------------------------------------------------------------------ *
+ * Serving
+ * ------------------------------------------------------------------ */
+
+// The share card, search tags and canonical address of the page drawn are this event's: the borrowed page's own are
+// taken out first, so none of the home page's are left beside them.
+function withoutShareTags(response) {
+  return new HTMLRewriter().on('meta[property^="og:"],meta[name^="twitter:"],link[rel="canonical"]', { element(element) { element.remove(); } }).transform(response);
+}
+const shareTags = ({ title, summary, image, canonical, siteName }) => [
+  ["og:title", title], ["og:description", summary], ["og:type", "website"], ["og:url", canonical], ...(image ? [["og:image", image]] : []), ...(siteName ? [["og:site_name", siteName]] : [])
+].map(([name, value]) => `<meta property="${name}" content="${escape(value)}">`).join("") + `<link rel="canonical" href="${escape(canonical)}">`
+  + `<meta name="twitter:card" content="${image ? "summary_large_image" : "summary"}"><meta name="twitter:title" content="${escape(title)}"><meta name="twitter:description" content="${escape(summary)}">`
+  + (image ? `<meta name="twitter:image" content="${escape(image)}">` : "");
+
+// Serves an event's page, a series' page or one of their calendar files at its address, or null for any other request
+// so the website answers it. shell(path) is the website's own page at path: one the website has there itself (a copied
+// event page) keeps winning; otherwise the home page lends its header, footer and styles.
+export async function serveEventPage(request, pages, { shell, language = "en", now = Date.now() } = {}) {
+  if (!["GET", "HEAD"].includes(request.method)) return null;
+  const url = new URL(request.url);
+  const route = eventPageRoute(url.pathname, pages);
+  if (!route) return null;
+  if (route.redirect) {
+    // The address without its slash: whatever the website itself serves there (a file, a page) keeps winning; only
+    // when it has nothing there does the address go to the event's page.
+    const own = shell ? await Promise.resolve().then(() => shell(url.pathname)).catch(() => null) : null;
+    if (own?.ok && !own.headers.get("x-ww-managed-event")) return own;
+    await own?.body?.cancel?.();
+    return new Response(null, { status: 301, headers: { location: `${route.redirect}${url.search}`, "cache-control": "public, max-age=300" } });
+  }
+  if (route.moved) {
+    // An old address of a page the owner moved: permanently to where it is now, unless the website has a page of its
+    // own there (a copied page keeps winning, as at an event's address).
+    const own = shell ? await Promise.resolve().then(() => shell(route.path)).catch(() => null) : null;
+    if (own?.ok && (own.headers.get("content-type") || "").includes("text/html") && !own.headers.get("x-ww-managed-event")) return own;
+    await own?.body?.cancel?.();
+    return new Response(null, { status: 301, headers: { location: `${route.moved}${url.search}`, "cache-control": "public, max-age=3600" } });
+  }
+  if (route.calendar) {
+    const file = eventCalendarFile(pages, route, { origin: url.origin, now });
+    if (!file) return null;
+    return new Response(request.method === "HEAD" ? null : file, { headers: { "content-type": "text/calendar; charset=utf-8", "content-disposition": 'attachment; filename="event.ics"', "cache-control": "public, max-age=300" } });
+  }
+  const own = shell ? await Promise.resolve().then(() => shell(route.path)).catch(() => null) : null;
+  // A generated website's server answers an event address with a plain page of its own only as a stand-in for this one
+  // (x-ww-managed-event, scripts/scaffold-site-build.mjs): that is not a page the website has.
+  if (own?.ok && (own.headers.get("content-type") || "").includes("text/html") && !own.headers.get("x-ww-managed-event")) return own;
+  await own?.body?.cancel?.();
+  const fragment = renderEventFragment(pages, route, { language, now, origin: url.origin });
+  if (!fragment) return null;
+  const canonical = `${url.origin}${route.path}`;
+  const image = fragment.image ? new URL(fragment.image, `${url.origin}/`).href : "";
+  const head = fragment.head + shareTags({ title: fragment.title, summary: fragment.summary, image, canonical, siteName: pages.siteName });
+  const home = shell ? await Promise.resolve().then(() => shell("/")).catch(() => null) : null;
+  if (home?.ok && (home.headers.get("content-type") || "").includes("text/html")) {
+    const composed = composeCollectionPage(withoutShareTags(home), { head, body: fragment.body }, { title: fragment.title, summary: fragment.summary, origin: url.origin, canonical, schema: fragment.schema });
+    composed.headers.set("x-ww-event-page", route.kind);
+    return request.method === "HEAD" ? new Response(null, composed) : composed;
+  }
+  await home?.body?.cancel?.();
+  const schema = fragment.schema ? `<script type="application/ld+json">${JSON.stringify(fragment.schema).replace(/</g, "\\u003c")}</script>` : "";
+  const page = `<!doctype html><html lang="${escape(language)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`
+    + `<title>${escape(fragment.title)}</title><meta name="description" content="${escape(fragment.summary)}">${head}${schema}`
+    + `<style>body.ww-event-plain{margin:0;font-family:system-ui,sans-serif;color:#1f2328;background:#fff}</style></head><body class="ww-event-plain"><main>${fragment.body}</main></body></html>`;
+  return new Response(request.method === "HEAD" ? null : page, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "x-ww-event-page": route.kind } });
+}
+
+// The addresses of the event pages a website serves, for its sitemap.
+export const eventPagePaths = (pages) => [...(pages?.byPath?.keys() || [])];

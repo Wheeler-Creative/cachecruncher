@@ -269,7 +269,12 @@ async function serveEventSnapshot(request, env, calendar = false) {
   });
   if (etag) headers.set("etag", etag);
   if (calendar) headers.set("content-disposition", 'inline; filename="events.ics"');
-  return new Response(object.body, { headers });
+  if (calendar) return new Response(object.body, { headers });
+  // The list and the calendar read only the events: the parts' blocks and the seating charts stay for the event pages.
+  const text = await object.text();
+  let body = text;
+  try { const { parts, seating, ...rest } = JSON.parse(text); if (parts || seating) body = JSON.stringify(rest); } catch { /* as published */ }
+  return new Response(body, { headers });
 }
 
 let eventSnapshotCache = { checkedAt: 0, value: null };
@@ -284,11 +289,18 @@ async function readEventSnapshot(env) {
   return value;
 }
 
-function eventDetailRoutes(snapshot) {
+// The events with a page of their own. ownPages: every event's and series' own page (public/event-page-site.js, drawn by
+// the content layer), for the sitemap and for answering at those addresses; without it only an address the owner gave
+// an event, as the site's page list has always had them.
+function eventDetailRoutes(snapshot, { ownPages = false } = {}) {
   if (!snapshot?.enabled) return [];
   const routes = new Map();
+  if (ownPages) for (const series of Object.values(snapshot.series || {})) {
+    const raw = String(series?.path || "");
+    if (/^\/(?:[A-Za-z0-9._~%-]+\/){1,6}$/.test(raw)) routes.set(raw, { path: raw, name: String(series.title || "Event").slice(0, 200), event: null });
+  }
   for (const event of snapshot.events || []) {
-    const raw = String(event.url || "");
+    const raw = String((ownPages && event.path) || event.url || "");
     if (!raw.startsWith("/") || raw.startsWith("//") || raw.includes("?") || raw.includes("#")) continue;
     const route = raw.endsWith("/") ? raw : raw + "/";
     if (route === "/" || route.startsWith("/api/")) continue;
@@ -620,7 +632,7 @@ async function legacyaddCommerceRoutesToSitemap(body, env, origin) {
   }));
   const storeRoutes = await commerceRoutes(env);
   const routes = [...storeRoutes, ...(storeRoutes.some((route) => route.path === "/checkout/") ? [{ path: "/cart/", name: "Cart" }] : []),
-    ...eventDetailRoutes(await readEventSnapshot(env))];
+    ...eventDetailRoutes(await readEventSnapshot(env), { ownPages: true })];
   if (!routes.length) return String(body);
   const additions = routes.filter((route) => !known.has(route.path)).map((route) => {
     const loc = escapeStoreHtml(new URL(route.path, origin).href);
@@ -1301,7 +1313,10 @@ async function serveManagedEventPage(env, url, route) {
     + (description ? '<div class="ww-event-description"><p>' + description + '</p></div>' : "")
     + (event.status === "cancelled" ? '<p role="status">This event has been cancelled.</p>' : "")
     + '</article>';
-  return commercePage(event.title || "Event", main, env, url);
+  const page = await commercePage(event.title || "Event", main, env, url);
+  const marked = new Response(page.body, page);
+  marked.headers.set("x-ww-managed-event", "1");
+  return marked;
 }
 
 // A description more than one product page has (Best Local Pub's owner gave four shirts the same words, Nov 2026): each
@@ -2872,14 +2887,17 @@ const siteRequestHandler = {
           if (!PENDING_COLLECTION_SOURCES[productRoute]) return asAsked(missingPage(request, env, url, productPage));
         }
       }
-      const managedEvent = eventDetailRoutes(await readEventSnapshot(env))
+      const managedEvent = eventDetailRoutes(await readEventSnapshot(env), { ownPages: true })
         .find((entry) => entry.path === productRoute);
       if (managedEvent) {
         // A migrated route may have a verified source-backed page with booking,
         // RSVP or other details the managed event row does not represent yet.
-        // Keep that page; owner-created events have no asset and use this view.
+        // Keep that page. Owner-created events have no asset: the content layer
+        // draws their page (public/event-page-site.js); this plain one answers
+        // only where it did not, and says so, so the layer never takes it for a
+        // page of the website's own.
         const copiedPage = await env.ASSETS.fetch(request);
-        if (!copiedPage.ok) return asAsked(serveManagedEventPage(env, url, managedEvent));
+        if (!copiedPage.ok && managedEvent.event) return asAsked(serveManagedEventPage(env, url, managedEvent));
       }
       // Not imported yet: the source page, until this site replaces it on that domain.
       const pendingSource = !managedEvent && PENDING_COLLECTION_SOURCES[productRoute];

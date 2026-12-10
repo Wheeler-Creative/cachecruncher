@@ -27,7 +27,8 @@
 import { CONTENT_RULES_VERSION, I18N_ATTRIBUTES, contentTransforms, creditShown, imageContent, languageContent, parseContent, parseImageIndex, seoVerificationFile } from "./site-content-rules.js";
 import { NEWSLETTER_RENDER_VERSION, newsletterPath, newsletterSiteName, publishedNewsletters, replaceNewsletterPdfs, serveNewsletter } from "./newsletter-site.js";
 import { COLLECTIONS_RENDER_VERSION, addCollectionNav, addSitemapPages, collectionSitemap, fillCollectionPlaces, parseCollectionsIndex, serveCollection } from "./collection-pages-site.js";
-import { DATED_RENDER_VERSION, addModuleNav, moduleNavLinks, newsletterSnapshot, parseEventsSnapshot, serveDatedPage } from "./dated-page-site.js";
+import { DATED_RENDER_VERSION, addModuleNav, eventHighlights, moduleNavLinks, newsletterSnapshot, parseEventsSnapshot, serveDatedPage } from "./dated-page-site.js";
+import { eventPagePaths, parseEventPages, serveEventPage } from "./event-page-site.js";
 import { POPUPS_RENDER_VERSION, activePopup, addPopup, parsePopups, popupAsset } from "./popup-site.js";
 import { FAQ_PAGE_PATH, FAQ_RENDER_VERSION, addFaqs, parseFaqs, serveFaqPage } from "./faq-site.js";
 import { SIGNUPS_RENDER_VERSION, addSignupForm, parseSignups, signupAsset } from "./signups-site.js";
@@ -182,7 +183,11 @@ async function serveDatedItems(request, env, { eventsKey, binding = "MEDIA" }) {
   const key = calendar ? eventsKey.replace(/events\.json$/, "feed.ics") : eventsKey;
   const object = await env?.[binding]?.get(key).catch(() => null);
   if (!object) return calendar ? new Response("Not found", { status: 404 }) : Response.json({ enabled: false, events: [] });
-  return new Response(object.body, { headers: {
+  // The list and the calendar read only the events: the parts' blocks and the seating charts stay for the event pages.
+  const body = calendar ? object.body : await object.text().then((text) => {
+    try { const { parts, seating, ...rest } = JSON.parse(text); return parts || seating ? JSON.stringify(rest) : text; } catch { return text; }
+  });
+  return new Response(body, { headers: {
     "content-type": calendar ? "text/calendar; charset=utf-8" : "application/json; charset=utf-8",
     "cache-control": "public, max-age=60, stale-while-revalidate=3600"
   } });
@@ -353,7 +358,10 @@ export function advertiseRules(response, env, { signupForms = false } = {}) {
     marked.headers.set("x-ww-signups", String(SIGNUPS_RENDER_VERSION));
     marked.headers.set("x-ww-credit", String(CREDIT_RENDER_VERSION));
     marked.headers.set("x-ww-tags", String(TAGS_RENDER_VERSION));
-    if (env?.CUSTOMER_ACCOUNT_ACTOR_RATE && env?.CUSTOMER_ACCOUNT_SITE_RATE) marked.headers.set("x-ww-customer-accounts", String(CUSTOMER_RUNTIME_VERSION));
+    if (env?.CUSTOMER_ACCOUNT_ACTOR_RATE && env?.CUSTOMER_ACCOUNT_SITE_RATE) {
+      marked.headers.set("x-ww-customer-accounts", String(CUSTOMER_RUNTIME_VERSION));
+      marked.headers.set("x-ww-account-menu", "1");
+    }
     return marked;
   } catch {
     return response;
@@ -550,11 +558,17 @@ export function withSiteContent(handler, options = {}) {
   // The dated items (events, concerts, classes): their page is drawn at the address the owner chose, and their
   // menu button added, from the snapshot the platform publishes. Generated Workers serve /api/events from it too.
   const readEvents = siteContentReader({ ...options, key: siteId ? (options.eventsKey || `site-integrations/${siteId}/events/events.json`) : "" });
-  let eventsMemo = { text: null, snapshot: parseEventsSnapshot("") };
+  let eventsMemo = { text: null, snapshot: parseEventsSnapshot(""), pages: null };
   const eventsFor = async (env) => {
     const text = siteId ? await readEvents(env) : "";
-    if (text !== eventsMemo.text) eventsMemo = { text, snapshot: parseEventsSnapshot(text) };
+    if (text !== eventsMemo.text) eventsMemo = { text, snapshot: parseEventsSnapshot(text), pages: null };
     return eventsMemo.snapshot;
+  };
+  // Each event's own page (public/event-page-site.js), read from the same copy, once per version of it.
+  const eventPagesFor = async (env) => {
+    await eventsFor(env);
+    eventsMemo.pages ||= parseEventPages(eventsMemo.text || "");
+    return eventsMemo.pages;
   };
   const readPopups = siteContentReader({ ...options, key: siteId ? `site-integrations/${siteId}/popups.json` : "" });
   let popupsMemo = { text: null, index: parsePopups("") };
@@ -708,6 +722,15 @@ export function withSiteContent(handler, options = {}) {
         } catch { response = null; }
         if (response && !resolvable(response)) return response;
       }
+      // An event's own page, a repeating event's and each of its dates' (public/event-page-site.js). A page the website
+      // has at that address itself (a copied event page) stays its own.
+      if (!response && events.enabled && !asWritten) {
+        try {
+          response = await serveEventPage(request, await eventPagesFor(env), { language: options.language || "en",
+            shell: (path = "/") => handler.fetch(new Request(new URL(path, request.url), { headers: request.headers }), env, ctx) });
+        } catch { response = null; }
+        if (response && !resolvable(response)) return response;
+      }
       // The FAQ page, when the owner asked the website to draw one. A page the website wrote at /faq/ stays its own.
       const faqs = asWritten ? parseFaqs("") : await faqsFor(env).catch(() => parseFaqs(""));
       if (!response && faqs.page) {
@@ -739,6 +762,7 @@ export function withSiteContent(handler, options = {}) {
           const issues = siteId ? publishedNewsletters(await readNewsletter(env).catch(() => "")) : [];
           const served = [
             ...(events.page?.path ? [events.page.path] : []),
+            ...(events.enabled ? eventPagePaths(await eventPagesFor(env).catch(() => null)) : []),
             ...(faqs.page ? [FAQ_PAGE_PATH] : []),
             ...(issues.length ? ["/newsletter/", ...issues.map((issue) => newsletterPath(issue.id))] : [])
           ];
@@ -767,7 +791,8 @@ export function withSiteContent(handler, options = {}) {
         // a page in another language: its menu is that language's, and these names are the main language's.
         const navPath = new URL(request.url).pathname;
         if (siteId && !asWritten && !(options.languagePrefixes || []).some((code) => navPath.startsWith(`/${code}/`) || navPath === `/${code}`)) {
-          response = addModuleNav(response, moduleNavLinks({ events, newsletter: newsletterSnapshot(await readNewsletter(env)), faq: faqs }), { pathname: navPath });
+          response = addModuleNav(response, moduleNavLinks({ events, newsletter: newsletterSnapshot(await readNewsletter(env)), faq: faqs }),
+            { pathname: navPath, highlights: eventHighlights(events), language: options.language || "en" });
         }
       } catch { /* the menu as the website wrote it */ }
       // A page showing a few of a list's pages (its latest posts) shows the list's newest, in the cards it has.
