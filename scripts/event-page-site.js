@@ -486,6 +486,7 @@ body.ww-header-overlay .ww-event-hero:not(.has-picture){min-height:clamp(18rem,3
 .ww-event-seating .ww-seat-stage{fill:color-mix(in srgb,var(--ww-mark) 24%,transparent);stroke:currentColor}.ww-event-seating figcaption{margin-top:.75rem;text-align:center}
 .ww-event-files a{gap:.75rem;padding:.4rem 1.1rem;color:inherit;border:1px solid var(--ww-line);border-radius:var(--ww-br);font-weight:600;text-decoration:none}.ww-event-files a::after{content:"\\2193" / "";font-weight:400}.ww-event-files a:hover{border-color:currentColor}
 .ww-event-next ul{border-top:0}.ww-event-next li{display:flex;flex-wrap:wrap;align-items:center;gap:.1rem 1.25rem;padding:.35rem 0;border-bottom:1px solid var(--ww-line)}
+.ww-event-next li>img{width:4rem;height:3rem;object-fit:cover;border-radius:var(--ww-r);flex:none}
 .ww-event-next li>time{flex:0 1 14rem;font-weight:700;font-size:1.08rem}.ww-event-next li>span{color:var(--ww-quiet);flex:1 1 auto}
 .ww-event-next li>a{font-weight:600}.ww-event-next .ww-event-next-cancelled{text-decoration:line-through}.ww-event-next>p{margin:.5rem 0 0}
 .ww-event-members{margin:0;padding:1.25rem 0;border-top:1px solid var(--ww-line)}.ww-event-members a{display:inline-flex;align-items:center;min-height:44px;font-weight:600}
@@ -662,13 +663,19 @@ export function renderEventFragment(pages, route, { language = "en", now = Date.
   // The next dates: on a series' page up to five, each with its own page and tickets; on a date's page, the dates after it.
   const after = series ? coming.slice(0, EVENT_PAGE_LIMITS.seriesDates)
     : owner ? coming.filter((entry) => entry.id !== event.id && Date.parse(entry.startAt) > Date.parse(event.startAt)).slice(0, EVENT_PAGE_LIMITS.nextDates) : [];
+  // The picture most of the dates show is the usual one; a date showing another has its own.
+  const pictures = new Map();
+  for (const entry of dates) if (entry.imageUrl) pictures.set(entry.imageUrl, (pictures.get(entry.imageUrl) || 0) + 1);
+  const usualPicture = [...pictures].sort((a, b) => b[1] - a[1])[0]?.[0] || "";
   const nextDates = owner ? `<section class="ww-event-next" aria-labelledby="ww-event-next"><h2 id="ww-event-next">${escape(words.next)}</h2>`
     + (after.length ? `<ul>${after.map((entry) => {
       const label = shortDay(entry, language);
       const link = entry.path ? `<a href="${escape(entry.path)}">${escape(label)}</a>` : escape(label);
       const named = entry.title !== (owner.title || title) ? ` <span>${escape(entry.title)}</span>` : "";
+      // A date with a picture of its own (another performer, another dish) shows it beside its day.
+      const own = entry.imageUrl && entry.imageUrl !== usualPicture ? `<img src="${escape(entry.imageUrl)}" alt="" loading="lazy" decoding="async">` : "";
       const tickets = entry.tickets?.url && !entry.tickets.membersOnly ? ` <a href="${escape(entry.tickets.url)}" aria-label="${escape(`${entry.tickets.label || words.tickets}: ${label}`)}">${escape(entry.tickets.label || words.tickets)}</a>` : "";
-      return `<li><time datetime="${escape(entry.startAt)}">${link}</time>${named}${tickets}</li>`;
+      return `<li>${own}<time datetime="${escape(entry.startAt)}">${link}</time>${named}${tickets}</li>`;
     }).join("")}</ul>` : `<p>${escape(words.none)}</p>`)
     + `${!series && owner.path ? `<p><a href="${escape(owner.path)}">${escape(owner.title || title)}</a></p>` : ""}</section>` : "";
   // Each date carries what it shows, already resolved (a date's own menu in place of the usual one, a hidden slot gone).

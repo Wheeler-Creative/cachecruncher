@@ -256,7 +256,8 @@ export function storePageFiles(pages, root = process.cwd()) {
   const base = path.resolve(root, "public");
   const files = new Map();
   for (const page of Array.isArray(pages) ? pages : []) {
-    if (typeof page !== "string" || !/^\/[a-z0-9]/i.test(page)) continue;
+    // The website's account pages (/_account/...) are the one server-drawn address that starts with an underscore.
+    if (typeof page !== "string" || !/^\/(?:[a-z0-9]|_account\/)/i.test(page)) continue;
     const file = path.resolve(base, page.replace(/^\/+/, ""), "index.html");
     if (file.startsWith(base + path.sep)) files.set(file, true);
   }
