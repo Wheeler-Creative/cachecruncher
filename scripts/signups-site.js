@@ -45,6 +45,13 @@ const WORDS = {
 };
 export const wordsFor = (language) => WORDS[String(language || "en").slice(0, 2).toLowerCase()] || WORDS.en;
 
+// The language the page says it is in (<html lang>), when there are words for it; else the one given. A copied website
+// in another language has no language set on the platform, but its pages say what they are.
+export const pageSpeaks = (lang, otherwise) => {
+  const code = String(lang || "").slice(0, 2).toLowerCase();
+  return WORDS[code] ? code : otherwise;
+};
+
 const STYLE = "<style>.ww-signup{padding:clamp(2rem,5vw,3.5rem) 1rem;border-top:1px solid rgba(127,127,127,.2)}"
   + ".ww-signup-inner{max-width:40rem;margin:0 auto}.ww-signup h2{margin:0 0 1rem;font-size:clamp(1.25rem,2.5vw,1.6rem)}"
   + ".ww-signup-row{display:flex;flex-wrap:wrap;gap:.6rem;align-items:stretch}"
@@ -92,12 +99,14 @@ const SKIP = /^\/(?:checkout|cart|account|orders|_ww|api)(?:\/|$)/;
 // The page with the form drawn just above the site's footer - the first <footer> that is not inside the page's own
 // content - or at the end of <body> when the site has none. A page whose content already holds a signup form is left
 // alone; one whose footer holds one gets the form and the script takes it away again.
-export function addSignupForm(response, settings, { language = "en", mainLanguage = true, formCheck = "", pathname = "/" } = {}) {
+export function addSignupForm(response, settings, { language = "en", mainLanguage = true, formCheck = "", pathname = "/", pageDecides = true } = {}) {
   if (!settings?.enabled || settings.form !== "footer" || SKIP.test(pathname) || typeof HTMLRewriter === "undefined") return response;
   if (!response?.ok || !String(response.headers?.get?.("content-type") || "").includes("text/html")) return response;
-  let inside = 0, placed = false, ownForm = false, look = null;
-  const form = () => renderSignupForm(settings, { language, mainLanguage, formCheck, buttonClass: look || "" });
+  let inside = 0, placed = false, ownForm = false, look = null, spoken = language;
+  const form = () => renderSignupForm(settings, { language: spoken, mainLanguage,
+    formCheck: typeof formCheck === "function" ? formCheck(spoken) : formCheck, buttonClass: look || "" });
   return new HTMLRewriter()
+    .on("html", { element(element) { if (pageDecides) spoken = pageSpeaks(element.getAttribute("lang"), language); } })
     .on("main, article", { element(element) {
       inside += 1;
       element.onEndTag(() => { inside -= 1; });

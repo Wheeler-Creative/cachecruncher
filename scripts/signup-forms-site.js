@@ -13,7 +13,7 @@
 // Every form posts to the website's /api/join (scripts/scaffold-site-build.mjs handleSignupJoin) with the site's bot
 // check. Everything comes from the website's own address, so a strict Content-Security-Policy ('self') still allows it.
 
-import { buttonClass, wordsFor } from "./signups-site.js";
+import { buttonClass, wordsFor, pageSpeaks } from "./signups-site.js";
 import { composeCollectionPage } from "./collection-pages-site.js";
 
 // 2: the pop-up's tab, its exit trigger and its decline link (a page of version 1 has none of them).
@@ -190,20 +190,26 @@ export function pageButtonClass(html) {
 
 // The page with its forms drawn: in the places its content holds, above the site's footer where the owner chose, and its
 // pop-up at the end. formCheck is the site's bot check for "join".
+// The bot check as the page's own language words it, when the caller passes a way to draw it.
+const checkFor = (formCheck, language) => (typeof formCheck === "function" ? formCheck(language) : formCheck);
+// What the website's home page says it is in, for the sign-up pages drawn into it.
+const homeSpeaks = async (home, otherwise) => (home ? pageSpeaks(/<html\b[^>]*?\slang=["']([^"']+)["']/i.exec((await home.clone().text()).slice(0, 4000))?.[1], otherwise) : otherwise);
+
 export function addSignupForms(response, snapshot, { pathname = "/", formCheck = "", language = "en" } = {}) {
   if (!snapshot?.ready || !snapshot.forms?.length || typeof HTMLRewriter === "undefined") return response;
   if (!response?.ok || !String(response.headers?.get?.("content-type") || "").includes("text/html")) return response;
   const here = signupFormsFor(snapshot, pathname);
   const bySlug = new Map(snapshot.forms.map((form) => [form.slug, form]));
   const drawn = new Set();
-  let inside = 0, placed = false, look = null, n = 0;
+  let inside = 0, placed = false, look = null, n = 0, spoken = language;
   const draw = (form, place) => {
     drawn.add(form.id);
     n += 1;
-    return (n === 1 ? SIGNUP_FORMS_STYLE : "") + renderJoinBlock(form, place, { n, formCheck, look: look || "", language, siteName: snapshot.siteName });
+    return (n === 1 ? SIGNUP_FORMS_STYLE : "") + renderJoinBlock(form, place, { n, formCheck: checkFor(formCheck, spoken), look: look || "", language: spoken, siteName: snapshot.siteName });
   };
   const sections = () => here.sections.filter((form) => !drawn.has(form.id)).map((form) => draw(form, "section")).join("");
   return new HTMLRewriter()
+    .on("html", { element(element) { spoken = pageSpeaks(element.getAttribute("lang"), language); } })
     .on("main, article", { element(element) {
       inside += 1;
       element.onEndTag(() => { inside -= 1; });
@@ -254,10 +260,11 @@ export async function serveJoinPage(request, snapshot, { shell, formCheck = "", 
   if (!form) return null;
   if (!match[2]) return new Response(null, { status: 301, headers: { location: `${JOIN_PREFIX}${form.slug}/${url.search}`, "cache-control": "public, max-age=300" } });
   const home = await shellOf(shell);
-  const options = { n: 1, formCheck, language, siteName: snapshot.siteName };
+  const spoken = await homeSpeaks(home, language);
+  const options = { n: 1, formCheck: checkFor(formCheck, spoken), language: spoken, siteName: snapshot.siteName };
   if (!home) {
     const body = `${renderJoinBlock(form, "page", options)}${script()}`;
-    return new Response(request.method === "HEAD" ? null : plainPage(form.heading, body, language), { headers: html({ "cache-control": "no-store", "x-robots-tag": "noindex" }) });
+    return new Response(request.method === "HEAD" ? null : plainPage(form.heading, body, spoken), { headers: html({ "cache-control": "no-store", "x-robots-tag": "noindex" }) });
   }
   const look = pageButtonClass(await home.clone().text());
   const composed = composeCollectionPage(home, {

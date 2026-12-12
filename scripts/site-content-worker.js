@@ -29,6 +29,7 @@ import { NEWSLETTER_RENDER_VERSION, newsletterPath, newsletterSiteName, publishe
 import { COLLECTIONS_RENDER_VERSION, addCollectionNav, addSitemapPages, collectionSitemap, fillCollectionPlaces, parseCollectionsIndex, serveCollection } from "./collection-pages-site.js";
 import { DATED_RENDER_VERSION, addModuleNav, eventHighlights, moduleNavLinks, newsletterSnapshot, parseEventsSnapshot, serveDatedPage } from "./dated-page-site.js";
 import { eventPagePaths, parseEventPages, serveEventPage } from "./event-page-site.js";
+import { parseLooks } from "./look-site.js";
 import { POPUPS_RENDER_VERSION, activePopup, addPopup, parsePopups, popupAsset } from "./popup-site.js";
 import { FAQ_PAGE_PATH, FAQ_RENDER_VERSION, addFaqs, parseFaqs, serveFaqPage } from "./faq-site.js";
 import { SIGNUPS_RENDER_VERSION, addSignupForm, parseSignups, signupAsset } from "./signups-site.js";
@@ -570,6 +571,22 @@ export function withSiteContent(handler, options = {}) {
     eventsMemo.pages ||= parseEventPages(eventsMemo.text || "");
     return eventsMemo.pages;
   };
+  // The looks the website's event pages are drawn with (public/look-site.js), read only for a page that names one.
+  const readLooks = siteContentReader({ ...options, key: siteId ? `site-integrations/${siteId}/events/looks.json` : "" });
+  let looksMemo = { text: null, looks: new Map() };
+  const looksFor = async (env) => {
+    const text = siteId ? await readLooks(env) : "";
+    if (text !== looksMemo.text) looksMemo = { text, looks: parseLooks(text) };
+    return looksMemo.looks;
+  };
+  // A look that is missing or could not be drawn is said once per isolate in the Worker's log; its page is the standard one.
+  const lookFaults = new Set();
+  const onLookFault = (info) => {
+    const key = `${info?.lookId}:${info?.reason}`;
+    if (lookFaults.has(key) || lookFaults.size > 50) return;
+    lookFaults.add(key);
+    console.warn(JSON.stringify({ event: "look_fault", siteId, ...info }));
+  };
   const readPopups = siteContentReader({ ...options, key: siteId ? `site-integrations/${siteId}/popups.json` : "" });
   let popupsMemo = { text: null, index: parsePopups("") };
   const popupsFor = async (env) => {
@@ -682,7 +699,7 @@ export function withSiteContent(handler, options = {}) {
           const language = options.language || "en";
           const confirm = await serveJoinConfirm(request, { siteId, platformOrigin: env.PORTAL_ORIGIN || "https://jaybirddigital.com", shell, language });
           if (confirm) return confirm;
-          const page = await serveJoinPage(request, await signupFormsOf(env).catch(() => parseSignupForms("")), { shell, language, formCheck: joinCheck(env, language) })
+          const page = await serveJoinPage(request, await signupFormsOf(env).catch(() => parseSignupForms("")), { shell, language, formCheck: (spoken) => joinCheck(env, spoken) })
             .catch(() => null);
           if (page) return page;
         }
@@ -727,7 +744,8 @@ export function withSiteContent(handler, options = {}) {
       if (!response && events.enabled && !asWritten) {
         try {
           response = await serveEventPage(request, await eventPagesFor(env), { language: options.language || "en",
-            shell: (path = "/") => handler.fetch(new Request(new URL(path, request.url), { headers: request.headers }), env, ctx) });
+            shell: (path = "/") => handler.fetch(new Request(new URL(path, request.url), { headers: request.headers }), env, ctx),
+            looks: () => looksFor(env), onLookFault });
         } catch { response = null; }
         if (response && !resolvable(response)) return response;
       }
@@ -828,16 +846,18 @@ export function withSiteContent(handler, options = {}) {
         ? await signupFormsOf(env).catch(() => parseSignupForms("")) : parseSignupForms("");
       if (signupForms.ready) {
         try {
-          response = addSignupForms(response, signupForms, { pathname: faqPath, language: options.language || "en", formCheck: joinCheck(env, options.language || "en") });
+          response = addSignupForms(response, signupForms, { pathname: faqPath, language: options.language || "en", formCheck: (spoken) => joinCheck(env, spoken) });
         } catch { /* the page without its sign-up forms */ }
       }
       if (siteId && !asWritten && !preview.highlight && !signupFormsFor(signupForms, faqPath).sections.some((form) => form.joinsNews)) {
         try {
           response = addSignupForm(response, await signupsFor(env), {
             language: signupLanguage || options.language || "en", mainLanguage: !signupLanguage, pathname: faqPath,
+            // A translated page's language comes from its address. Anywhere else the page says it (<html lang>).
+            pageDecides: !signupLanguage,
             // The band's own bot check, from the site's Worker (scripts/form-check-rewriter.js): the band is drawn after the
             // page's forms were given theirs. A Worker that passes none draws the band without one.
-            formCheck: typeof options.formCheck === "function" ? String(options.formCheck(env || {}, signupLanguage || options.language || "en") || "") : ""
+            formCheck: typeof options.formCheck === "function" ? (spoken) => String(options.formCheck(env || {}, spoken) || "") : ""
           });
         } catch { /* the page without the drawn form */ }
       }

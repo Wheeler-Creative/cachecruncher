@@ -669,7 +669,15 @@ function projectShopCatalog(snapshot, params) {
   const categories = new Map();
   const attributes = new Map();
   for (const row of rows) {
-    for (const value of categoriesOf(row)) categories.set(value, { value, label: row.catalog?.categories?.find((item) => (item.path || item.label) === value)?.label || value });
+    // A name the shop was given (from any of its products) wins over one made from the address (named: false), and an
+    // address alone is never shown: it is put in words.
+    for (const value of categoriesOf(row)) {
+      const entry = row.catalog?.categories?.find((item) => (item.path || item.label) === value);
+      const given = entry?.label && entry.named !== false;
+      const before = categories.get(value);
+      if (before?.given && !given) continue;
+      categories.set(value, { value, label: entry?.label || (value.startsWith("/") ? categoryName(value) || value : value), given });
+    }
   }
   const layout = storeCardLayout(snapshot.storeDisplay);
   const gallery = storeMode(snapshot.storeDisplay) === "gallery";
@@ -839,7 +847,7 @@ function projectShopCatalog(snapshot, params) {
     };
   });
   return { ...result(selected), pagination: { page, pageSize, pages, total }, ...(cutoffWindow ? { cutoffWindow } : {}), facets: {
-    categories: [...categories.values()].sort((a, b) => a.label.localeCompare(b.label)),
+    categories: [...categories.values()].map(({ value, label }) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label)),
     ...(cutoffDates.length ? { cutoffDates } : {}),
     ...(onSaleCount ? { onSale: onSaleCount } : {}),
     attributes: Object.fromEntries([...attributes].sort(([a], [b]) => a.localeCompare(b)).map(([name, values]) => [name, [...values].sort()]))
@@ -3048,6 +3056,13 @@ function storeCardLayout(display) {
 function storeMode(display) {
   const mode = display && display.mode;
   return mode === 'gallery' || mode === 'catalog' ? mode : 'shop';
+}
+function categoryName(path) {
+  const last = String(path || '').split('/').filter(Boolean).pop() || '';
+  let words = last.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  if (words.length > 1 && /^\d{1,2}$/.test(words[words.length - 1])) words = words.slice(0, -1);
+  const text = words.map((word) => (word.length <= 4 && /^[b-df-hj-np-tv-z]+$/i.test(word) ? word.toUpperCase() : word.toLowerCase())).join(' ');
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : '';
 }
 function storeSuggestions(display, shop) {
   const choice = display && display.suggestions;

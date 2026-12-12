@@ -16,6 +16,14 @@
 import { composeCollectionPage } from "./collection-pages-site.js";
 import { richText } from "./collection-render.js";
 import { cleanTarget } from "./newsletter-blocks.js";
+import { LOOK_ID, drawLook, lookPlaces } from "./look-site.js";
+
+// Event pages that can draw a look (public/look-site.js): sent with every event page as x-ww-event-looks, so the platform
+// can tell a website whose runtime draws looks from one still on an older runtime (which ignores the look keys).
+export const EVENT_LOOKS_VERSION = 1;
+// How many times a look's scope is written at the start of each of its selectors: one more than the classes the
+// strongest rule of STYLE weighs.
+export const LOOK_WEIGHT = 5;
 
 export const EVENT_PAGE_LIMITS = Object.freeze({ seriesDates: 5, nextDates: 3, calendarDates: 60, seatingSeats: 1500, slug: 60 });
 
@@ -281,7 +289,8 @@ export function parseEventPages(text) {
   for (const [id, entry] of Object.entries(isObject(value.series) ? value.series : {})) {
     if (!isObject(entry) || !PAGE_PATH.test(String(entry.path || ""))) continue;
     series[id] = { id, title: line(entry.title, 200), sentence: line(entry.sentence, 300), path: entry.path, featured: entry.featured === true,
-      nextStartAt: when(entry.nextStartAt), parts: cleanPartList(entry.parts, parts), memberParts: entry.memberParts === true };
+      nextStartAt: when(entry.nextStartAt), parts: cleanPartList(entry.parts, parts), memberParts: entry.memberParts === true,
+      look: LOOK_ID.test(String(entry.look || "")) ? entry.look : "" };
     byPath.set(entry.path, { kind: "series", id });
   }
   const page = isObject(value.page) && PAGE_PATH.test(String(value.page.path || "")) && line(value.page.label, 40)
@@ -294,7 +303,8 @@ export function parseEventPages(text) {
     status: ["confirmed", "tentative", "cancelled"].includes(event.status) ? event.status : "confirmed", seriesId: series[event.seriesId] ? event.seriesId : "",
     seriesStart: when(event.seriesStart), featured: event.featured === true, uid: line(event.uid, 300), sequence: Number.isInteger(event.sequence) ? event.sequence : 0,
     updatedAt: when(event.updatedAt), tickets: cleanTickets(event.tickets), parts: cleanPartList(event.parts, parts), memberParts: event.memberParts === true,
-    told: isObject(event.toldByParts) && typeof event.toldByParts.rest === "string" ? event.toldByParts.rest.slice(0, 10000) : null
+    told: isObject(event.toldByParts) && typeof event.toldByParts.rest === "string" ? event.toldByParts.rest.slice(0, 10000) : null,
+    look: LOOK_ID.test(String(event.look || "")) ? event.look : ""
   })).filter((event) => event.id && event.title && event.startAt).sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt));
   for (const event of events) if (event.path && !byPath.has(event.path)) byPath.set(event.path, { kind: "event", id: event.id });
   // The addresses pages had before the owner changed them on purpose, each to where its page is now (a page that is
@@ -633,7 +643,9 @@ const summaryOf = (text) => {
 };
 
 // The page for a date or a series: { head, body, title, summary, image, schema }. route: from eventPageRoute.
-export function renderEventFragment(pages, route, { language = "en", now = Date.now(), origin = "" } = {}) {
+// look: one of the website's published looks (public/look-site.js parseLooks) to draw the page with; without one, or if
+// drawing it fails (onLookFault is told), the standard page. marks(place): a field name for each place, previews only.
+export function renderEventFragment(pages, route, { language = "en", now = Date.now(), origin = "", look = null, marks = null, onLookFault = null } = {}) {
   const words = eventPageWords(language);
   const series = route.kind === "series" ? pages.series[route.id] : null;
   const event = route.kind === "event" ? pages.events.find((entry) => entry.id === route.id) : null;
@@ -646,14 +658,16 @@ export function renderEventFragment(pages, route, { language = "en", now = Date.
   if (!lead) return null;
   const title = series ? series.title || lead.title : event.title;
   const path = series ? series.path : event.path;
-  const facts = [];
+  // The facts under the title: when, how it repeats, where. Each is a place of its own in a look.
+  const fact = {};
   const nextUp = series ? coming[0] : event;
   if (nextUp) {
     const { date, time } = eventWhen(nextUp, language);
-    facts.push(`<li class="ww-event-when"><time datetime="${escape(nextUp.startAt)}">${escape(date)}</time>${time ? `<br><span>${escape(time)}</span>` : ""}</li>`);
+    fact.when = `<time datetime="${escape(nextUp.startAt)}">${escape(date)}</time>${time ? `<br><span>${escape(time)}</span>` : ""}`;
   }
-  if (owner?.sentence) facts.push(`<li class="ww-event-repeats"><span>${escape(words.repeats)}:</span> ${escape(owner.sentence)}</li>`);
-  if (lead.location || lead.mapUrl) facts.push(`<li class="ww-event-where">${escape(lead.location)}${lead.mapUrl ? `<a class="ww-event-map" href="${escape(lead.mapUrl)}" target="_blank" rel="noopener" aria-label="${escape(`${words.map}: ${lead.location || title}`)}" data-ww-event-map>${escape(words.map)}</a>` : ""}</li>`);
+  if (owner?.sentence) fact.repeats = `<span>${escape(words.repeats)}:</span> ${escape(owner.sentence)}`;
+  if (lead.location || lead.mapUrl) fact.where = `${escape(lead.location)}${lead.mapUrl ? `<a class="ww-event-map" href="${escape(lead.mapUrl)}" target="_blank" rel="noopener" aria-label="${escape(`${words.map}: ${lead.location || title}`)}" data-ww-event-map>${escape(words.map)}</a>` : ""}`;
+  const facts = ["when", "repeats", "where"].filter((name) => fact[name]).map((name) => `<li class="ww-event-${name}">${fact[name]}</li>`);
   let note = "";
   if (event?.status === "cancelled") note = owner ? words.cancelledDate : words.cancelled;
   else if (event?.seriesStart && Date.parse(event.seriesStart) !== Date.parse(event.startAt)) note = words.moved.replace("{date}", shortDay({ ...event, startAt: event.seriesStart }, language));
@@ -680,7 +694,8 @@ export function renderEventFragment(pages, route, { language = "en", now = Date.
     + `${!series && owner.path ? `<p><a href="${escape(owner.path)}">${escape(owner.title || title)}</a></p>` : ""}</section>` : "";
   // Each date carries what it shows, already resolved (a date's own menu in place of the usual one, a hidden slot gone).
   const partList = series ? series.parts : event.parts;
-  const partsMarkup = partList.map((entry, index) => partMarkup(pages.parts[entry.part], pages, { language, words, id: `ww-event-part-${index + 1}` })).join("");
+  const partPieces = partList.map((entry, index) => ({ slot: entry.slot, html: partMarkup(pages.parts[entry.part], pages, { language, words, id: `ww-event-part-${index + 1}` }) }));
+  const partsMarkup = partPieces.map((piece) => piece.html).join("");
   const memberNote = (series ? series.memberParts : event.memberParts) ? `<p class="ww-event-members"><a href="/_account/" data-ww-event-members>${escape(words.memberParts)}</a></p>` : "";
   const back = pages.page ? `<p class="ww-event-back"><a href="${escape(pages.page.path)}">${escape(pages.page.label || words.all)}</a></p>` : "";
   // A description told by the parts shown below it (the menu or schedule that was in its words) is drawn as the words
@@ -689,7 +704,7 @@ export function renderEventFragment(pages, route, { language = "en", now = Date.
   const description = shownWords ? `<div class="ww-event-description">${paragraphs(shownWords)}</div>` : "";
   // The top of the page is one band: the picture behind the title, the day, the place and any note. The rest sits in a
   // column under it (the band is the page's own, so a website whose header lies over its pages still has a header to read).
-  const body = `<article class="ww-event" data-ww-event-page="${escape(route.kind)}"><div class="ww-event-hero${picture ? " has-picture" : ""}">${picture}<h1>${escape(title)}</h1>`
+  let body = `<article class="ww-event" data-ww-event-page="${escape(route.kind)}"><div class="ww-event-hero${picture ? " has-picture" : ""}">${picture}<h1>${escape(title)}</h1>`
     + (facts.length ? `<ul class="ww-event-facts">${facts.join("")}</ul>` : "")
     + (note ? `<p class="ww-event-note" role="note">${escape(note)}</p>` : "")
     + `</div><div class="ww-event-wrap">` + reply + description + (series ? nextDates : "") + partsMarkup + memberNote + (series ? "" : nextDates) + back + "</div></article>";
@@ -698,7 +713,39 @@ export function renderEventFragment(pages, route, { language = "en", now = Date.
   const schemas = listed.map((entry) => eventSchema(entry, pages, { origin, path: entry.path || path, description: summaryOf(entry.description || lead.description) }));
   // The owner's crop of the picture, as a rule of the page's own: a website's pages take no style attributes.
   const crop = picture && lead.imageCrop ? `<style>.ww-event-picture img{object-position:${Math.max(0, Math.min(100, lead.imageCrop.x))}% ${Math.max(0, Math.min(100, lead.imageCrop.y))}%}</style>` : "";
-  return { head: STYLE + crop, body, title, summary, image: lead.imageUrl, schema: schemas.length === 1 ? schemas[0] : schemas.length ? schemas : null };
+  let head = STYLE + crop;
+  if (look) {
+    try {
+      // The same pieces, each in the place the look gives it; what the look does not place goes in rest, in the
+      // standard page's order, so nothing the event shows is ever lost.
+      const pieces = { picture, title: `<h1>${escape(title)}</h1>`,
+        when: fact.when ? `<p class="ww-event-when">${fact.when}</p>` : "", repeats: fact.repeats ? `<p class="ww-event-repeats">${fact.repeats}</p>` : "",
+        where: fact.where ? `<p class="ww-event-where">${fact.where}</p>` : "", note: note ? `<p class="ww-event-note" role="note">${escape(note)}</p>` : "",
+        reply, description, next: nextDates, members: memberNote, back };
+      const order = ["picture", "title", "when", "repeats", "where", "note", "reply", "description", ...(series ? ["next"] : []), "parts", "members", ...(series ? [] : ["next"]), "back"];
+      const placed = new Set(lookPlaces(look.tree));
+      const rest = order.flatMap((name) => (name === "parts" ? partPieces.filter((piece) => !placed.has(`part:${piece.slot}`)).map((piece) => piece.html)
+        : placed.has(name) ? [] : [pieces[name] || ""])).join("");
+      const drawn = new Set();
+      const fill = (place) => {
+        if (drawn.has(place)) return "";
+        drawn.add(place);
+        if (place === "rest") return rest;
+        if (place.startsWith("part:")) return partPieces.find((piece) => `part:${piece.slot}` === place)?.html || "";
+        return pieces[place] || "";
+      };
+      const arranged = drawLook(look, fill, { marks });
+      body = `<article class="ww-event ww-event-look" data-ww-event-page="${escape(route.kind)}" data-ww-look="${escape(look.id)}">${arranged}</article>`;
+      // The look's styles win over the standard pieces' own: each of its selectors starts with its scope written
+      // LOOK_WEIGHT times, more than any rule in STYLE weighs (the looks test measures it). The website's own styles
+      // meet the pieces as they do on a standard page. The look's box keeps everything it draws inside it.
+      const scope = `[data-ww-look="${look.id}"]`;
+      head = `${STYLE}${crop}<style>.ww-event-look[data-ww-look]{position:relative;isolation:isolate;overflow:clip}\n${look.css.split(scope).join(scope.repeat(LOOK_WEIGHT))}</style>`;
+    } catch (error) {
+      onLookFault?.(error);
+    }
+  }
+  return { head, body, title, summary, image: lead.imageUrl, schema: schemas.length === 1 ? schemas[0] : schemas.length ? schemas : null };
 }
 
 /* ------------------------------------------------------------------ *
@@ -759,7 +806,9 @@ const shareTags = ({ title, summary, image, canonical, siteName }) => [
 // Serves an event's page, a series' page or one of their calendar files at its address, or null for any other request
 // so the website answers it. shell(path) is the website's own page at path: one the website has there itself (a copied
 // event page) keeps winning; otherwise the home page lends its header, footer and styles.
-export async function serveEventPage(request, pages, { shell, language = "en", now = Date.now() } = {}) {
+// looks(): the website's published looks (a Map, public/look-site.js parseLooks), read only when the page names one.
+// onLookFault(info): told when a page's look is missing or could not be drawn; the page is then the standard one.
+export async function serveEventPage(request, pages, { shell, language = "en", now = Date.now(), looks = null, onLookFault = null } = {}) {
   if (!["GET", "HEAD"].includes(request.method)) return null;
   const url = new URL(request.url);
   const route = eventPageRoute(url.pathname, pages);
@@ -790,7 +839,14 @@ export async function serveEventPage(request, pages, { shell, language = "en", n
   // (x-ww-managed-event, scripts/scaffold-site-build.mjs): that is not a page the website has.
   if (own?.ok && (own.headers.get("content-type") || "").includes("text/html") && !own.headers.get("x-ww-managed-event")) return own;
   await own?.body?.cancel?.();
-  const fragment = renderEventFragment(pages, route, { language, now, origin: url.origin });
+  const lookId = route.kind === "series" ? pages.series[route.id]?.look : pages.events.find((entry) => entry.id === route.id)?.look;
+  let look = null;
+  if (lookId) {
+    look = (await Promise.resolve().then(() => looks?.()).catch(() => null))?.get?.(lookId) || null;
+    if (!look) onLookFault?.({ lookId, path: route.path, reason: "missing" });
+  }
+  const fragment = renderEventFragment(pages, route, { language, now, origin: url.origin, look,
+    onLookFault: (error) => onLookFault?.({ lookId, path: route.path, reason: String(error?.message || error).slice(0, 200) }) });
   if (!fragment) return null;
   const canonical = `${url.origin}${route.path}`;
   const image = fragment.image ? new URL(fragment.image, `${url.origin}/`).href : "";
@@ -799,6 +855,7 @@ export async function serveEventPage(request, pages, { shell, language = "en", n
   if (home?.ok && (home.headers.get("content-type") || "").includes("text/html")) {
     const composed = composeCollectionPage(withoutShareTags(home), { head, body: fragment.body }, { title: fragment.title, summary: fragment.summary, origin: url.origin, canonical, schema: fragment.schema });
     composed.headers.set("x-ww-event-page", route.kind);
+    composed.headers.set("x-ww-event-looks", String(EVENT_LOOKS_VERSION));
     return request.method === "HEAD" ? new Response(null, composed) : composed;
   }
   await home?.body?.cancel?.();
@@ -806,7 +863,7 @@ export async function serveEventPage(request, pages, { shell, language = "en", n
   const page = `<!doctype html><html lang="${escape(language)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`
     + `<title>${escape(fragment.title)}</title><meta name="description" content="${escape(fragment.summary)}">${head}${schema}`
     + `<style>body.ww-event-plain{margin:0;font-family:system-ui,sans-serif;color:#1f2328;background:#fff}</style></head><body class="ww-event-plain"><main>${fragment.body}</main></body></html>`;
-  return new Response(request.method === "HEAD" ? null : page, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "x-ww-event-page": route.kind } });
+  return new Response(request.method === "HEAD" ? null : page, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "x-ww-event-page": route.kind, "x-ww-event-looks": String(EVENT_LOOKS_VERSION) } });
 }
 
 // The addresses of the event pages a website serves, for its sitemap.

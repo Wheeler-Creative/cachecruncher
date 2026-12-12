@@ -16,9 +16,11 @@ import { composeCollectionPage } from "./collection-pages-site.js";
 // (the snapshot's tickets.url, docs/scheduler/tickets.md). 4: a Map link beside an item's location (the snapshot's
 // mapUrl, src/collections/event-places.js). 5: each event's own page (public/event-page-site.js), pictures on the list,
 // a repeating event as one entry, and the highlighted events under the events menu button (docs/collections/event-pages.md).
+// 6: an item whose every kind of ticket is for members links to the account page ("Members: sign in to reply"), not to
+// the public booking page, which has nothing for it.
 // A website's Worker that answers with a lower x-ww-dated is brought up to date through the site runtime upgrade,
 // never through an edit.
-export const DATED_RENDER_VERSION = 5;
+export const DATED_RENDER_VERSION = 6;
 
 const escape = (text) => String(text ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const PATH = /^\/[a-z0-9]+(?:-[a-z0-9]+)*\/$/;
@@ -57,7 +59,7 @@ export function parseEventsSnapshot(text) {
     }
     const read = (Array.isArray(value?.events) ? value.events : []).map((event) => ({
       title: line(event?.title, 200), description: String(event?.description || "").slice(0, 2000), location: line(event?.location, 500),
-      url: linkable(event?.url), ticketsUrl: linkable(event?.tickets?.url), mapUrl: mapLink(event?.mapUrl),
+      url: linkable(event?.url), ticketsUrl: linkable(event?.tickets?.url), membersOnly: event?.tickets?.membersOnly === true, mapUrl: mapLink(event?.mapUrl),
       startAt: Date.parse(event?.startAt) ? String(event.startAt) : "", endAt: Date.parse(event?.endAt) ? String(event.endAt) : "",
       allDay: event?.allDay === true, timeZone: String(event?.timeZone || "UTC").slice(0, 100), status: String(event?.status || "confirmed"),
       path: pagePath(event?.path), imageUrl: linkable(event?.imageUrl),
@@ -197,15 +199,15 @@ body.ww-header-overlay .ww-dated>.ww-collection-head{padding-top:clamp(9rem,16vw
 .ww-dated>.ww-dated-list,.ww-dated>.ww-dated-past,.ww-dated>.ww-dated-coming,.ww-dated>.ww-dated-feed,.ww-dated>.ww-dated-empty{padding-left:1rem;padding-right:1rem}</style>`;
 
 const WORDS = {
-  en: { none: "Nothing is scheduled right now. Check back soon.", past: "Past", feed: "Add these dates to your calendar", tickets: "Get tickets", map: "Map",
+  en: { none: "Nothing is scheduled right now. Check back soon.", past: "Past", feed: "Add these dates to your calendar", members: "Members: sign in to reply", tickets: "Get tickets", map: "Map",
     cancelled: "Cancelled", coming: "Coming up", dates: "All dates", more: "more" },
-  tr: { none: "Şu anda planlanmış bir şey yok. Yakında tekrar bakın.", past: "Geçmiş", feed: "Bu tarihleri takviminize ekleyin", tickets: "Bilet alın", map: "Harita",
+  tr: { none: "Şu anda planlanmış bir şey yok. Yakında tekrar bakın.", past: "Geçmiş", feed: "Bu tarihleri takviminize ekleyin", members: "Üyeler: yanıt vermek için giriş yapın", tickets: "Bilet alın", map: "Harita",
     cancelled: "İptal edildi", coming: "Yaklaşanlar", dates: "Tüm tarihler", more: "daha fazla" },
-  de: { none: "Derzeit ist nichts geplant. Schauen Sie bald wieder vorbei.", past: "Vergangene", feed: "Diese Termine in Ihren Kalender übernehmen", tickets: "Tickets holen", map: "Karte",
+  de: { none: "Derzeit ist nichts geplant. Schauen Sie bald wieder vorbei.", past: "Vergangene", feed: "Diese Termine in Ihren Kalender übernehmen", members: "Mitglieder: zum Antworten anmelden", tickets: "Tickets holen", map: "Karte",
     cancelled: "Abgesagt", coming: "Demnächst", dates: "Alle Termine", more: "mehr" },
-  es: { none: "No hay nada programado por ahora. Vuelva pronto.", past: "Pasados", feed: "Añadir estas fechas a su calendario", tickets: "Conseguir entradas", map: "Mapa",
+  es: { none: "No hay nada programado por ahora. Vuelva pronto.", past: "Pasados", feed: "Añadir estas fechas a su calendario", members: "Socios: inicia sesión para responder", tickets: "Conseguir entradas", map: "Mapa",
     cancelled: "Cancelado", coming: "Próximamente", dates: "Todas las fechas", more: "más" },
-  fr: { none: "Rien n'est prévu pour le moment. Revenez bientôt.", past: "Passés", feed: "Ajouter ces dates à votre agenda", tickets: "Obtenir des billets", map: "Plan",
+  fr: { none: "Rien n'est prévu pour le moment. Revenez bientôt.", past: "Passés", feed: "Ajouter ces dates à votre agenda", members: "Membres : connectez-vous pour répondre", tickets: "Obtenir des billets", map: "Plan",
     cancelled: "Annulé", coming: "À venir", dates: "Toutes les dates", more: "plus" }
 };
 
@@ -239,8 +241,13 @@ export function renderDatedFragment(snapshot, { language = "en", now = Date.now(
   shown.sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt));
   // An item still to come that sells tickets says so with its own link, whatever its title links to. The link's
   // name carries the item's title, so a list of them reads apart to someone hearing the links alone.
-  const tickets = (event) => (event.ticketsUrl && stillOn(event, now) && !event.off
-    ? `<p class="ww-dated-tickets"><a href="${escape(event.ticketsUrl)}" aria-label="${escape(`${words.tickets}: ${event.title}`)}" data-ww-event-tickets>${escape(words.tickets)}</a></p>` : "");
+  // An item whose every kind of ticket is for members (the snapshot's tickets.membersOnly) has nothing to buy here: its
+  // link is the members' way in, the account page, as on the event's own page (event-page-site.js).
+  const tickets = (event) => {
+    if (!event.ticketsUrl || !stillOn(event, now) || event.off) return "";
+    const [href, said] = event.membersOnly ? ["/_account/", words.members] : [event.ticketsUrl, words.tickets];
+    return `<p class="ww-dated-tickets"><a href="${escape(href)}" aria-label="${escape(`${said}: ${event.title}`)}" data-ww-event-tickets${event.membersOnly ? " data-ww-event-members" : ""}>${escape(said)}</a></p>`;
+  };
   // A Map link opens the place in the visitor's own maps. The link's name carries the place, so a list of them reads apart.
   const map = (event) => (event.mapUrl
     ? `<a class="ww-dated-map" href="${escape(event.mapUrl)}" target="_blank" rel="noopener" aria-label="${escape(`${words.map}: ${event.location || event.title}`)}" data-ww-event-map>${escape(words.map)}</a>` : "");
