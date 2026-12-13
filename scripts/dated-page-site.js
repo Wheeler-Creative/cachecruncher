@@ -17,10 +17,11 @@ import { composeCollectionPage } from "./collection-pages-site.js";
 // mapUrl, src/collections/event-places.js). 5: each event's own page (public/event-page-site.js), pictures on the list,
 // a repeating event as one entry, and the highlighted events under the events menu button (docs/collections/event-pages.md).
 // 6: an item whose every kind of ticket is for members links to the account page ("Members: sign in to reply"), not to
-// the public booking page, which has nothing for it.
+// the public booking page, which has nothing for it. 7: a map on the event's page, when the owner turned it on
+// (event-page-site.js mapEmbed).
 // A website's Worker that answers with a lower x-ww-dated is brought up to date through the site runtime upgrade,
 // never through an edit.
-export const DATED_RENDER_VERSION = 6;
+export const DATED_RENDER_VERSION = 7;
 
 const escape = (text) => String(text ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const PATH = /^\/[a-z0-9]+(?:-[a-z0-9]+)*\/$/;

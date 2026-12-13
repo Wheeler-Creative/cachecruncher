@@ -158,10 +158,19 @@ export function composeCollectionPage(shell, fragment, { title = "", summary = "
       element.prepend(`<base href="${escape(origin)}/">`, { html: true });
       element.append(head, { html: true });
     } });
+  // `fragment.first` goes at the top of the head, ahead of the website's stylesheets (a script waits for the stylesheets
+  // before it, so what must start at once, the account page's first reads, cannot sit in `head`), but after the tag that
+  // names the page's encoding, which a browser looks for in the first 1,024 bytes. A page with no such tag gets it where its
+  // head closes.
+  let firstPlaced = !fragment.first;
+  rewriter = rewriter.on('meta[charset], meta[http-equiv="content-type" i]', { element(element) {
+    if (!firstPlaced) { firstPlaced = true; element.after(fragment.first, { html: true }); }
+  } });
   // A page lent without a title or a description tag of its own still gets the page's: added before its head closes.
   let titled = false, described = false;
   rewriter = rewriter.on("head", { element(element) {
     element.onEndTag((end) => {
+      if (!firstPlaced) { firstPlaced = true; end.before(fragment.first, { html: true }); }
       if (!ownHead && !titled && title) end.before(`<title>${escape(searchTitle(""))}</title>`, { html: true });
       if (summary && !described) end.before(`<meta name="description" content="${escape(summary)}">`, { html: true });
     });

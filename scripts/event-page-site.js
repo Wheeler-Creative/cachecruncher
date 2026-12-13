@@ -5,7 +5,7 @@
 // the FAQ page are drawn. A page the website itself has at that address (a copied event page) keeps winning.
 //
 // The page reads without a script: picture, title, when (start and end in the event's own zone), the repeating
-// sentence and the next dates, where (with the Map link), a cancelled or moved note, the description, then the event's
+// sentence and the next dates, where (with the Map link), a cancelled or moved note, the description, the map, then the event's
 // parts in order (a menu's courses, a schedule's times, people, a place, a seating chart, policy lines, files, photos),
 // the way to reply or buy tickets, and the event's own calendar file. Search engines and link previews read this event,
 // not the home page the design is borrowed from: title, description, canonical, og:, twitter: and JSON-LD Event.
@@ -298,7 +298,7 @@ export function parseEventPages(text) {
   const events = (Array.isArray(value.events) ? value.events : []).filter(isObject).map((event) => ({
     id: String(event.id || ""), title: line(event.title, 200), description: String(event.description || "").slice(0, 10000), location: line(event.location, 500),
     url: linkable(event.url), path: PAGE_PATH.test(String(event.path || "")) ? event.path : "", mapUrl: MAP.test(String(event.mapUrl || "")) ? event.mapUrl : "",
-    imageUrl: linkable(event.imageUrl), imageCrop: isObject(event.imageCrop) && Number.isFinite(event.imageCrop.x) && Number.isFinite(event.imageCrop.y) ? { x: event.imageCrop.x, y: event.imageCrop.y } : null,
+    imageUrl: linkable(event.imageUrl), shareImageUrl: linkable(event.shareImageUrl), imageCrop: isObject(event.imageCrop) && Number.isFinite(event.imageCrop.x) && Number.isFinite(event.imageCrop.y) ? { x: event.imageCrop.x, y: event.imageCrop.y } : null,
     startAt: when(event.startAt), endAt: when(event.endAt), allDay: event.allDay === true, timeZone: line(event.timeZone, 100) || "UTC",
     status: ["confirmed", "tentative", "cancelled"].includes(event.status) ? event.status : "confirmed", seriesId: series[event.seriesId] ? event.seriesId : "",
     seriesStart: when(event.seriesStart), featured: event.featured === true, uid: line(event.uid, 300), sequence: Number.isInteger(event.sequence) ? event.sequence : 0,
@@ -307,6 +307,21 @@ export function parseEventPages(text) {
     look: LOOK_ID.test(String(event.look || "")) ? event.look : ""
   })).filter((event) => event.id && event.title && event.startAt).sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt));
   for (const event of events) if (event.path && !byPath.has(event.path)) byPath.set(event.path, { kind: "event", id: event.id });
+  // The website's own pages that events open (a copied event page, one the owner made): by address, the events whose link
+  // is that page, or whose own address it has (eventShareCard).
+  const byLink = new Map();
+  const opens = (path, event, host) => {
+    if (!path || path === "/" || path === page?.path) return;
+    const list = byLink.get(path) || [];
+    if (!list.some((entry) => entry.event === event && entry.host === host)) byLink.set(path, [...list, { event, host }]);
+  };
+  for (const event of events) {
+    if (event.path) opens(event.path, event, "");
+    if (!event.url || event.url === event.tickets?.url) continue;
+    let to;
+    try { to = new URL(event.url, "https://site.invalid"); } catch { continue; }
+    opens(to.pathname.endsWith("/") ? to.pathname : `${to.pathname}/`, event, to.host === "site.invalid" ? "" : to.host);
+  }
   // The addresses pages had before the owner changed them on purpose, each to where its page is now (a page that is
   // somewhere now is never redirected away).
   const moved = new Map();
@@ -314,7 +329,7 @@ export function parseEventPages(text) {
     if (PAGE_PATH.test(from) && PAGE_PATH.test(String(to || "")) && from !== to && !byPath.has(from)) moved.set(from, to);
   }
   return { enabled: true, page, siteName: line(value.organizer?.name, 200), currency: /^[A-Z]{3}$/.test(String(value.currency || "")) ? value.currency : "USD",
-    events, series, parts, seating, byPath, moved };
+    events, series, parts, seating, byPath, byLink, moved };
 }
 
 // What an address asks for: an event's page, a series' page, one of their calendar files, a redirect to the address
@@ -409,9 +424,44 @@ export function eventWhen(event, language = "en") {
   return { date, time };
 }
 const shortDay = (event, language) => format(language, { timeZone: event.allDay ? "UTC" : event.timeZone || "UTC", weekday: "short", month: "short", day: "numeric", ...(event.allDay ? {} : { hour: "numeric", minute: "2-digit" }) }, event.startAt);
+// An event's name with its day and time, as its link shows it when it is texted: a message shows the name and the
+// picture and nothing else, so the day goes with the name and nobody has to draw it into a picture.
+export function eventLinkTitle(event, language = "en") {
+  const day = (instant) => format(language, { timeZone: event.allDay ? "UTC" : event.timeZone || "UTC", weekday: "short", month: "short", day: "numeric" }, instant);
+  const start = Date.parse(event.startAt), end = event.endAt ? Date.parse(event.endAt) : start;
+  const days = (event.allDay ? end > start : end - start >= 24 * 3600 * 1000) && day(end) !== day(start);
+  return `${event.title} · ${days ? `${day(start)} – ${day(end)}` : shortDay(event, language)}`;
+}
 const clockWords = (time, language) => format(language, { timeZone: "UTC", hour: "numeric", minute: "2-digit" }, Date.UTC(2000, 0, 1, Number(time.slice(0, 2)), Number(time.slice(3, 5))));
 const money = (cents, currency, language) => {
   try { return plain(new Intl.NumberFormat(language, { style: "currency", currency }).format(cents / 100)); } catch { return (cents / 100).toFixed(2); }
+};
+
+/* ------------------------------------------------------------------ *
+ * The map
+ * ------------------------------------------------------------------ */
+
+// Google's own embedded map of an event's place, which needs no key and no script, from the Map link the copy carries
+// (src/collections/event-places.js): "" for an event whose owner turned no map on. The embed takes no place ID, but a
+// place ID of the usual kind holds the number the same place has on Google Maps (cid), so the exact place the owner
+// picked is the one shown ("Roosevelt Library" alone shows every library of that name). Any other ID: the words.
+export function mapEmbed(mapUrl) {
+  if (!MAP.test(String(mapUrl || ""))) return "";
+  const link = new URL(mapUrl).searchParams;
+  const number = placeNumber(link.get("query_place_id"));
+  return `https://maps.google.com/maps?q=${encodeURIComponent(link.get("query") || "")}${number ? `&cid=${number}` : ""}&z=15&output=embed`;
+}
+function placeNumber(id) {
+  if (!/^ChIJ[A-Za-z0-9_-]{23}$/.test(String(id || ""))) return "";
+  try {
+    const bytes = Uint8Array.from(atob(`${id.replace(/-/g, "+").replace(/_/g, "/")}=`), (char) => char.charCodeAt(0));
+    if (bytes.length !== 20 || bytes[2] !== 9 || bytes[11] !== 17) return "";
+    return String(new DataView(bytes.buffer).getBigUint64(12, true));
+  } catch { return ""; }
+}
+const mapMarkup = (event, words) => {
+  const src = mapEmbed(event.mapUrl);
+  return src ? `<div class="ww-event-map-box"><iframe data-ww-map src="${escape(src)}" title="${escape(`${words.map}: ${event.location || event.title}`)}" loading="lazy" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe></div>` : "";
 };
 
 /* ------------------------------------------------------------------ *
@@ -439,6 +489,7 @@ body.ww-header-overlay .ww-event-hero:not(.has-picture){min-height:clamp(18rem,3
 .ww-event-map,.ww-event-actions a,.ww-event-next a,.ww-event-back a,.ww-event-files a{display:inline-flex;align-items:center;min-height:44px}
 .ww-event a{color:inherit}.ww-event-map,.ww-event-next li>time a,.ww-event-next li>a,.ww-event-next>p a,.ww-event-back a,.ww-event-members a,.ww-event-text a,.ww-event-description a,.ww-event-part p a,.ww-event-closes a{text-decoration:underline;text-decoration-thickness:2px;text-decoration-color:var(--ww-mark);text-underline-offset:.22em}
 .ww-event-map{margin-left:.5rem}
+.ww-event-map-box{box-sizing:border-box;height:clamp(280px,42vw,420px);margin:clamp(1.75rem,4vw,2.75rem) 0;border-radius:var(--ww-r);overflow:hidden}.ww-event-map-box iframe{display:block;width:100%;height:100%;border:0}
 .ww-event-note{display:inline-block;align-self:flex-start;margin:1.1rem 0 0;padding:.4rem 1rem;border-radius:var(--ww-pill);background:#fff;color:#1d1c1a;font-weight:700;font-size:.95rem}
 .ww-event-wrap{box-sizing:border-box;max-width:68rem;margin:0 auto;padding:0 1rem}
 .ww-event-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;margin:0;padding:1.25rem 0;list-style:none;border-bottom:1px solid var(--ww-line)}
@@ -642,11 +693,17 @@ const summaryOf = (text) => {
   return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), 200))}…`;
 };
 
+// What an event is, in a line: its own words, or its name, day and place.
+const eventSummary = (event, on, language) => summaryOf(event.description) || [event.title, on ? eventWhen(on, language).date : "", event.location].filter(Boolean).join(" · ");
+
 // The page for a date or a series: { head, body, title, summary, image, schema }. route: from eventPageRoute.
 // look: one of the website's published looks (public/look-site.js parseLooks) to draw the page with; without one, or if
 // drawing it fails (onLookFault is told), the standard page. marks(place): a field name for each place, previews only.
 export function renderEventFragment(pages, route, { language = "en", now = Date.now(), origin = "", look = null, marks = null, onLookFault = null } = {}) {
   const words = eventPageWords(language);
+  // In a preview only: each piece of the standard page names the field it comes from, so a click on it can open that
+  // field. Without marks the page is the website's, byte for byte.
+  const at = (place) => (marks ? ` data-ww-field="${escape(marks(place))}"` : "");
   const series = route.kind === "series" ? pages.series[route.id] : null;
   const event = route.kind === "event" ? pages.events.find((entry) => entry.id === route.id) : null;
   if (!series && !event) return null;
@@ -667,7 +724,7 @@ export function renderEventFragment(pages, route, { language = "en", now = Date.
   }
   if (owner?.sentence) fact.repeats = `<span>${escape(words.repeats)}:</span> ${escape(owner.sentence)}`;
   if (lead.location || lead.mapUrl) fact.where = `${escape(lead.location)}${lead.mapUrl ? `<a class="ww-event-map" href="${escape(lead.mapUrl)}" target="_blank" rel="noopener" aria-label="${escape(`${words.map}: ${lead.location || title}`)}" data-ww-event-map>${escape(words.map)}</a>` : ""}`;
-  const facts = ["when", "repeats", "where"].filter((name) => fact[name]).map((name) => `<li class="ww-event-${name}">${fact[name]}</li>`);
+  const facts = ["when", "repeats", "where"].filter((name) => fact[name]).map((name) => `<li class="ww-event-${name}"${at(name)}>${fact[name]}</li>`);
   let note = "";
   if (event?.status === "cancelled") note = owner ? words.cancelledDate : words.cancelled;
   else if (event?.seriesStart && Date.parse(event.seriesStart) !== Date.parse(event.startAt)) note = words.moved.replace("{date}", shortDay({ ...event, startAt: event.seriesStart }, language));
@@ -695,20 +752,22 @@ export function renderEventFragment(pages, route, { language = "en", now = Date.
   // Each date carries what it shows, already resolved (a date's own menu in place of the usual one, a hidden slot gone).
   const partList = series ? series.parts : event.parts;
   const partPieces = partList.map((entry, index) => ({ slot: entry.slot, html: partMarkup(pages.parts[entry.part], pages, { language, words, id: `ww-event-part-${index + 1}` }) }));
-  const partsMarkup = partPieces.map((piece) => piece.html).join("");
+  const partsMarkup = partPieces.map((piece) => (marks && piece.html ? piece.html.replace("<section ", `<section${at(`part:${piece.slot}`)} `) : piece.html)).join("");
   const memberNote = (series ? series.memberParts : event.memberParts) ? `<p class="ww-event-members"><a href="/_account/" data-ww-event-members>${escape(words.memberParts)}</a></p>` : "";
   const back = pages.page ? `<p class="ww-event-back"><a href="${escape(pages.page.path)}">${escape(pages.page.label || words.all)}</a></p>` : "";
   // A description told by the parts shown below it (the menu or schedule that was in its words) is drawn as the words
   // left over; with no parts on the page it is drawn whole.
   const shownWords = partList.length && typeof lead.told === "string" ? lead.told : lead.description;
   const description = shownWords ? `<div class="ww-event-description">${paragraphs(shownWords)}</div>` : "";
+  const map = mapMarkup(lead, words);
   // The top of the page is one band: the picture behind the title, the day, the place and any note. The rest sits in a
   // column under it (the band is the page's own, so a website whose header lies over its pages still has a header to read).
-  let body = `<article class="ww-event" data-ww-event-page="${escape(route.kind)}"><div class="ww-event-hero${picture ? " has-picture" : ""}">${picture}<h1>${escape(title)}</h1>`
+  const marked = (html, place) => (marks && html ? html.replace(/^<([a-z0-9]+)/, `<$1${at(place)}`) : html);
+  let body = `<article class="ww-event" data-ww-event-page="${escape(route.kind)}"><div class="ww-event-hero${picture ? " has-picture" : ""}">${marked(picture, "picture")}<h1${at("title")}>${escape(title)}</h1>`
     + (facts.length ? `<ul class="ww-event-facts">${facts.join("")}</ul>` : "")
-    + (note ? `<p class="ww-event-note" role="note">${escape(note)}</p>` : "")
-    + `</div><div class="ww-event-wrap">` + reply + description + (series ? nextDates : "") + partsMarkup + memberNote + (series ? "" : nextDates) + back + "</div></article>";
-  const summary = summaryOf(lead.description) || [title, nextUp ? eventWhen(nextUp, language).date : "", lead.location].filter(Boolean).join(" · ");
+    + (note ? `<p class="ww-event-note" role="note"${at("note")}>${escape(note)}</p>` : "")
+    + `</div><div class="ww-event-wrap">` + marked(reply, "reply") + marked(description, "description") + marked(map, "where") + (series ? marked(nextDates, "next") : "") + partsMarkup + marked(memberNote, "members") + (series ? "" : marked(nextDates, "next")) + marked(back, "back") + "</div></article>";
+  const summary = eventSummary({ ...lead, title }, nextUp, language);
   const listed = series ? coming.slice(0, EVENT_PAGE_LIMITS.seriesDates) : [event];
   const schemas = listed.map((entry) => eventSchema(entry, pages, { origin, path: entry.path || path, description: summaryOf(entry.description || lead.description) }));
   // The owner's crop of the picture, as a rule of the page's own: a website's pages take no style attributes.
@@ -721,8 +780,8 @@ export function renderEventFragment(pages, route, { language = "en", now = Date.
       const pieces = { picture, title: `<h1>${escape(title)}</h1>`,
         when: fact.when ? `<p class="ww-event-when">${fact.when}</p>` : "", repeats: fact.repeats ? `<p class="ww-event-repeats">${fact.repeats}</p>` : "",
         where: fact.where ? `<p class="ww-event-where">${fact.where}</p>` : "", note: note ? `<p class="ww-event-note" role="note">${escape(note)}</p>` : "",
-        reply, description, next: nextDates, members: memberNote, back };
-      const order = ["picture", "title", "when", "repeats", "where", "note", "reply", "description", ...(series ? ["next"] : []), "parts", "members", ...(series ? [] : ["next"]), "back"];
+        reply, description, map, next: nextDates, members: memberNote, back };
+      const order = ["picture", "title", "when", "repeats", "where", "note", "reply", "description", "map", ...(series ? ["next"] : []), "parts", "members", ...(series ? [] : ["next"]), "back"];
       const placed = new Set(lookPlaces(look.tree));
       const rest = order.flatMap((name) => (name === "parts" ? partPieces.filter((piece) => !placed.has(`part:${piece.slot}`)).map((piece) => piece.html)
         : placed.has(name) ? [] : [pieces[name] || ""])).join("");
@@ -745,7 +804,7 @@ export function renderEventFragment(pages, route, { language = "en", now = Date.
       onLookFault?.(error);
     }
   }
-  return { head, body, title, summary, image: lead.imageUrl, schema: schemas.length === 1 ? schemas[0] : schemas.length ? schemas : null };
+  return { head, body, title, linkTitle: event ? eventLinkTitle(event, language) : title, summary, image: lead.shareImageUrl || lead.imageUrl, schema: schemas.length === 1 ? schemas[0] : schemas.length ? schemas : null };
 }
 
 /* ------------------------------------------------------------------ *
@@ -793,15 +852,104 @@ export function eventCalendarFile(pages, route, { origin = "", now = Date.now() 
  * ------------------------------------------------------------------ */
 
 // The share card, search tags and canonical address of the page drawn are this event's: the borrowed page's own are
-// taken out first, so none of the home page's are left beside them.
-function withoutShareTags(response) {
-  return new HTMLRewriter().on('meta[property^="og:"],meta[name^="twitter:"],link[rel="canonical"]', { element(element) { element.remove(); } }).transform(response);
+// taken out first, so none of the home page's are left beside them. An event with no picture keeps the home page's
+// share picture, so its link never shows up bare when it is texted.
+const SHARE_PICTURE = /^(?:og:image|twitter:image|twitter:card)/;
+function withoutShareTags(response, keepPicture) {
+  return new HTMLRewriter().on('meta[property^="og:"],meta[name^="twitter:"],link[rel="canonical"]', { element(element) {
+    if (keepPicture && SHARE_PICTURE.test(element.getAttribute("property") || element.getAttribute("name") || "")) return;
+    element.remove();
+  } }).transform(response);
 }
 const shareTags = ({ title, summary, image, canonical, siteName }) => [
   ["og:title", title], ["og:description", summary], ["og:type", "website"], ["og:url", canonical], ...(image ? [["og:image", image]] : []), ...(siteName ? [["og:site_name", siteName]] : [])
 ].map(([name, value]) => `<meta property="${name}" content="${escape(value)}">`).join("") + `<link rel="canonical" href="${escape(canonical)}">`
-  + `<meta name="twitter:card" content="${image ? "summary_large_image" : "summary"}"><meta name="twitter:title" content="${escape(title)}"><meta name="twitter:description" content="${escape(summary)}">`
+  + `${image ? '<meta name="twitter:card" content="summary_large_image">' : ""}<meta name="twitter:title" content="${escape(title)}"><meta name="twitter:description" content="${escape(summary)}">`
   + (image ? `<meta name="twitter:image" content="${escape(image)}">` : "");
+
+// A picture for a shared link, at the size a message shows it: some apps (WhatsApp) show none when the file is large, and
+// an owner's photo can be several megabytes. The website's own /images/ are resized by its server.
+const sharedPicture = (picture, origin) => {
+  const address = new URL(picture, `${origin}/`);
+  if (address.origin === origin && address.pathname.startsWith("/images/") && !address.search) address.search = "?w=1200";
+  return address.href;
+};
+
+// A page of the website's own that an event opens (its link, or a copied page at its address) is what people text when
+// they text the event, so its card is the event's: the picture the owner chose for shared links, else the event's
+// photo, its name and day, and its words (owner, 2026-12-12: "we also need to make sure that happens for every event"). Roosevelt
+// Library's private events opened copied pages whose card was the first photo on them, a stock picture of wine, with no
+// words. Left alone: a page several different events open (it is about none of them), and, unless the owner chose one,
+// a share picture the copy brought from the old website (data-ww-share, scripts/build/source-share-tags.mjs).
+const ownHost = (host, request) => !host || host.replace(/^www\./, "") === request.replace(/^www\./, "") || host.endsWith(".jaybirdsites.com");
+const eventsOfPage = (pages, url) => {
+  const path = url.pathname.endsWith("/") ? url.pathname : `${url.pathname}/`;
+  return [...new Set((pages?.byLink?.get(path) || []).filter((entry) => ownHost(entry.host, url.host)).map((entry) => entry.event))];
+};
+export function eventOfPage(pages, url, now = Date.now()) {
+  const linked = eventsOfPage(pages, url);
+  if (!linked.length) return null;
+  const same = (read) => linked.every((event) => read(event) === read(linked[0]));
+  if (!same((event) => event.title.toLowerCase()) || !same((event) => event.shareImageUrl || event.imageUrl)) return null;
+  return linked.find((event) => stillOn(event, now) && event.status !== "cancelled") || linked[linked.length - 1];
+}
+export function eventShareCard(response, pages, url, { language = "en", now = Date.now() } = {}) {
+  if (response.status !== 200 || response.headers.get("x-ww-event-page") || !(response.headers.get("content-type") || "").includes("text/html")) return response;
+  const event = eventOfPage(pages, url, now);
+  if (!event) return response;
+  const picture = event.shareImageUrl || event.imageUrl;
+  const image = picture ? escape(sharedPicture(picture, url.origin)) : "";
+  const title = escape(eventLinkTitle(event, language));
+  const words = eventSummary(event, event, language);
+  let kept = false, described = false;
+  return new HTMLRewriter()
+    .on('meta[property^="og:image"],meta[name^="twitter:image"],meta[name="twitter:card"]', { element(element) {
+      if (kept || !image) return;
+      if (!event.shareImageUrl && element.getAttribute("property") === "og:image" && element.getAttribute("data-ww-share") !== null) { kept = true; return; }
+      element.remove();
+    } })
+    .on('meta[property="og:title"],meta[name="twitter:title"]', { element(element) { element.remove(); } })
+    .on('meta[property="og:description"],meta[name="twitter:description"]', { element(element) {
+      if (event.description || !String(element.getAttribute("content") || "").trim()) element.remove();
+      else described = true;
+    } })
+    .on('meta[name="description"]', { element(element) { if (!String(element.getAttribute("content") || "").trim()) element.setAttribute("content", words); } })
+    .on("head", { element(element) {
+      element.onEndTag((end) => {
+        end.before(`<meta property="og:title" content="${title}"><meta name="twitter:title" content="${title}">` + (image && !kept ? `<meta property="og:image" content="${image}"><meta name="twitter:image" content="${image}">` : "")
+          + (image ? '<meta name="twitter:card" content="summary_large_image">' : "")
+          + (described ? "" : `<meta property="og:description" content="${escape(words)}"><meta name="twitter:description" content="${escape(words)}">`), { html: true });
+      });
+    } })
+    .transform(response);
+}
+
+// The map of an event whose page is one of the website's own (a copied event page, one the owner made): after the
+// page's words, since the page has no place for it. Roosevelt Library, Dec 2026: the switch was on and the page showed
+// none. Left alone: a page that shows a map already (a copied map says the address its own words say), and a page that
+// events at different places open.
+const PAGE_MAPS = '.ww-source-map,[data-definition-name="website.components.map"],iframe[src*="google.com/maps"],iframe[src*="maps.google."],iframe[src*="openstreetmap.org"]';
+export function eventPageMap(response, pages, url, { language = "en" } = {}) {
+  if (response.status !== 200 || response.headers.get("x-ww-event-page") || !(response.headers.get("content-type") || "").includes("text/html")) return response;
+  const linked = eventsOfPage(pages, url);
+  if (!linked.length || linked.some((event) => event.mapUrl !== linked[0].mapUrl)) return response;
+  return withEventMap(response, linked[0], { language });
+}
+// That page with the map of one event: in place of the one it was served with, so the events form's preview shows the
+// place as it is typed (visitorsPage, src/design/site-looks.js).
+export function withEventMap(response, event, { language = "en" } = {}) {
+  const map = mapMarkup(event, eventPageWords(language));
+  let shown = false, main = false;
+  return new HTMLRewriter()
+    .on(".ww-event-map-box", { element(element) { element.remove(); } })
+    .on(PAGE_MAPS, { element(element) { if (element.getAttribute("data-ww-map") === null) shown = true; } })
+    .on('main,[role="main"]', { element(element) {
+      if (main) return;
+      main = true;
+      element.onEndTag((end) => { if (map && !shown) end.before(`<style>.ww-event-map-box{width:100%;height:clamp(280px,42vw,420px)}.ww-event-map-box iframe{display:block;width:100%;height:100%;border:0}</style>${map}`, { html: true }); });
+    } })
+    .transform(response);
+}
 
 // Serves an event's page, a series' page or one of their calendar files at its address, or null for any other request
 // so the website answers it. shell(path) is the website's own page at path: one the website has there itself (a copied
@@ -849,11 +997,11 @@ export async function serveEventPage(request, pages, { shell, language = "en", n
     onLookFault: (error) => onLookFault?.({ lookId, path: route.path, reason: String(error?.message || error).slice(0, 200) }) });
   if (!fragment) return null;
   const canonical = `${url.origin}${route.path}`;
-  const image = fragment.image ? new URL(fragment.image, `${url.origin}/`).href : "";
-  const head = fragment.head + shareTags({ title: fragment.title, summary: fragment.summary, image, canonical, siteName: pages.siteName });
+  const image = fragment.image ? sharedPicture(fragment.image, url.origin) : "";
+  const head = fragment.head + shareTags({ title: fragment.linkTitle, summary: fragment.summary, image, canonical, siteName: pages.siteName });
   const home = shell ? await Promise.resolve().then(() => shell("/")).catch(() => null) : null;
   if (home?.ok && (home.headers.get("content-type") || "").includes("text/html")) {
-    const composed = composeCollectionPage(withoutShareTags(home), { head, body: fragment.body }, { title: fragment.title, summary: fragment.summary, origin: url.origin, canonical, schema: fragment.schema });
+    const composed = composeCollectionPage(withoutShareTags(home, !image), { head, body: fragment.body }, { title: fragment.title, summary: fragment.summary, origin: url.origin, canonical, schema: fragment.schema });
     composed.headers.set("x-ww-event-page", route.kind);
     composed.headers.set("x-ww-event-looks", String(EVENT_LOOKS_VERSION));
     return request.method === "HEAD" ? new Response(null, composed) : composed;

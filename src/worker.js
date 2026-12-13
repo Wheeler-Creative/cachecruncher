@@ -623,7 +623,8 @@ async function legacyaddCommerceRoutesToManifest(response, env) {
 }
 
 async function legacyaddCommerceRoutesToSitemap(body, env, origin) {
-  const hidden = new Set((await readCommerceSnapshot(env))?.hiddenProductPaths || []);
+  const snapshot = await readCommerceSnapshot(env);
+  const hidden = new Set(snapshot?.hiddenProductPaths || []);
   body = String(body).replace(/<url>\s*<loc>([^<]+)<\/loc>[\s\S]*?<\/url>/g, (entry, loc) => {
     try { return hidden.has(new URL(loc, origin).pathname) ? "" : entry; } catch { return entry; }
   });
@@ -632,6 +633,8 @@ async function legacyaddCommerceRoutesToSitemap(body, env, origin) {
   }));
   const storeRoutes = await commerceRoutes(env);
   const routes = [...storeRoutes, ...(storeRoutes.some((route) => route.path === "/checkout/") ? [{ path: "/cart/", name: "Cart" }] : []),
+    // The shop's written policy pages (serveStorePolicy), which have no file behind them either.
+    ...(snapshot?.enabled ? snapshot.storePolicies || [] : []),
     ...eventDetailRoutes(await readEventSnapshot(env), { ownPages: true })];
   if (!routes.length) return String(body);
   const additions = routes.filter((route) => !known.has(route.path)).map((route) => {

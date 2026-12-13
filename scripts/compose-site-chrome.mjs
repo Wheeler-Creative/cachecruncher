@@ -4511,7 +4511,7 @@ var init_default = __esm({
         }
       },
       adoptAttributes(recipient, attrs2) {
-        const recipientAttrsMap = new Set(recipient.attrs.map((attr2) => attr2.name));
+        const recipientAttrsMap = new Set(recipient.attrs.map((attr3) => attr3.name));
         for (let j = 0; j < attrs2.length; j++) {
           if (!recipientAttrsMap.has(attrs2[j].name)) {
             recipient.attrs.push(attrs2[j]);
@@ -4820,7 +4820,7 @@ var init_foreign_content = __esm({
       "xChannelSelector",
       "yChannelSelector",
       "zoomAndPan"
-    ].map((attr2) => [attr2.toLowerCase(), attr2]));
+    ].map((attr3) => [attr3.toLowerCase(), attr3]));
     XML_ATTRS_ADJUSTMENT_MAP = /* @__PURE__ */ new Map([
       ["xlink:actuate", { prefix: "xlink", name: "actuate", namespace: NS.XLINK }],
       ["xlink:arcrole", { prefix: "xlink", name: "arcrole", namespace: NS.XLINK }],
@@ -8622,14 +8622,14 @@ function chromeTranslator(labels, primary, language) {
     const word = vocabulary.get(text.toLocaleLowerCase());
     if (word) return word;
     if (/^©\s*\d{4}\s+[^.]{1,60}\.?$/.test(text)) return text;
-    const words = tokens(text);
-    if (words.size < 3) return "";
+    const words2 = tokens(text);
+    if (words2.size < 3) return "";
     let best = null;
     let bestScore = 0;
     for (const source of sources) {
-      const shared = [...source.words].filter((token2) => words.has(token2)).length;
-      const score = shared / Math.max(source.words.size, words.size);
-      if (shared / Math.min(source.words.size, words.size) >= 0.85 && score >= 0.5 && score > bestScore) {
+      const shared = [...source.words].filter((token2) => words2.has(token2)).length;
+      const score = shared / Math.max(source.words.size, words2.size);
+      if (shared / Math.min(source.words.size, words2.size) >= 0.85 && score >= 0.5 && score > bestScore) {
         best = source;
         bestScore = score;
       }
@@ -9566,9 +9566,9 @@ function buildNodes($2, translation, slots) {
 function emptyCatalog({ source = "en", target }) {
   return { version: 1, source, target, segments: {} };
 }
-function readCatalog(json, { source = "en", target } = {}) {
-  if (!json) return emptyCatalog({ source, target });
-  const parsed = typeof json === "string" ? JSON.parse(json) : json;
+function readCatalog(json2, { source = "en", target } = {}) {
+  if (!json2) return emptyCatalog({ source, target });
+  const parsed = typeof json2 === "string" ? JSON.parse(json2) : json2;
   if (parsed.target && target && parsed.target !== target) throw new Error(`catalog is for ${parsed.target}, not ${target}`);
   return { version: 1, source: parsed.source || source, target: parsed.target || target, segments: { ...parsed.segments || {} } };
 }
@@ -9937,8 +9937,8 @@ var isArray = Array.isArray || (function(obj) {
   return toString.call(obj) === "[object Array]";
 });
 var regexpCache = /* @__PURE__ */ Object.create(null);
-function wordsRegexp(words) {
-  return regexpCache[words] || (regexpCache[words] = new RegExp("^(?:" + words.replace(/ /g, "|") + ")$"));
+function wordsRegexp(words2) {
+  return regexpCache[words2] || (regexpCache[words2] = new RegExp("^(?:" + words2.replace(/ /g, "|") + ")$"));
 }
 function codePointToString(code) {
   if (code <= 65535) {
@@ -11562,13 +11562,13 @@ pp$8.parseWithClause = function() {
     } else {
       first = false;
     }
-    var attr2 = this.parseImportAttribute();
-    var keyName = attr2.key.type === "Identifier" ? attr2.key.name : attr2.key.value;
+    var attr3 = this.parseImportAttribute();
+    var keyName = attr3.key.type === "Identifier" ? attr3.key.name : attr3.key.value;
     if (hasOwn(attributeKeys, keyName)) {
-      this.raiseRecoverable(attr2.key.start, "Duplicate attribute key '" + keyName + "'");
+      this.raiseRecoverable(attr3.key.start, "Duplicate attribute key '" + keyName + "'");
     }
     attributeKeys[keyName] = true;
-    nodes.push(attr2);
+    nodes.push(attr3);
   }
   return nodes;
 };
@@ -15738,6 +15738,9 @@ function canonicalPath(html, origin = "") {
   return null;
 }
 var NOT_PUBLIC = (html) => [...String(html || "").matchAll(/<meta\b[^>]*>/gi)].some(([tag]) => /\bname\s*=\s*["']?robots\b/i.test(tag) && /\bcontent\s*=\s*["'][^"']*noindex/i.test(tag));
+var NOT_A_PAGE = /(?:^|\/)(?:404|google[0-9a-f]{16}|yandex_[0-9a-f]{16})\.html$/i;
+var manifestKey = (file) => file === "index.html" ? "/" : `/${file.replace(/index\.html$/, "")}`;
+var notListed = (source, html, manifest) => NOT_A_PAGE.test(source) || source.split("/").includes("admin") || Boolean(manifest?.pages?.[manifestKey(source)]?.standalone) || NOT_PUBLIC(html);
 function sitemapAddresses(routes, pages2, { origin = "", manifest = null, languages = [] } = {}) {
   const byRoute = /* @__PURE__ */ new Map();
   for (const [file, html] of pages2 || []) if (/\.html?$/i.test(file)) byRoute.set(normalizeRoute2(fileRoute(file)), { file, html: String(html || "") });
@@ -15745,17 +15748,13 @@ function sitemapAddresses(routes, pages2, { origin = "", manifest = null, langua
     const [first, ...rest] = file.split("/");
     return languages.includes(first) && rest.length ? rest.join("/") : file;
   };
-  const manifestKey = (file) => file === "index.html" ? "/" : `/${file.replace(/index\.html$/, "")}`;
   const listed = [];
   const seen = /* @__PURE__ */ new Set();
   for (const entry of routes || []) {
     const page = byRoute.get(normalizeRoute2(entry));
     let address = entry;
     if (page) {
-      const source = sourceFile(page.file);
-      if (source.split("/").includes("admin")) continue;
-      if (manifest?.pages?.[manifestKey(source)]?.standalone) continue;
-      if (NOT_PUBLIC(page.html)) continue;
+      if (notListed(sourceFile(page.file), page.html, manifest)) continue;
       const canonical = canonicalPath(page.html, origin);
       if (canonical !== null) {
         if (normalizeRoute2(canonical) !== normalizeRoute2(entry)) continue;
@@ -15769,11 +15768,47 @@ function sitemapAddresses(routes, pages2, { origin = "", manifest = null, langua
   }
   return listed;
 }
+var SHOP_ADDRESS = /^\/(?:shop|cart|checkout)\/?$|^\/(?:collections|products)(?:\/|$)|\/p\/[^/]+\/?$/i;
+var decoded = (value) => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
+var xml = (value) => String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
+function siteSitemap(saved, pages2, { manifest = null, isFile = () => false } = {}) {
+  let source = String(saved || "");
+  if (/<sitemapindex[\s>]/i.test(source)) return source;
+  if (!/<\/urlset>/i.test(source)) source = '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>\n';
+  const built = /* @__PURE__ */ new Map();
+  for (const [file, html] of pages2 || []) if (/\.html?$/i.test(file)) built.set(normalizeRoute2(fileRoute(file)), { file, html: String(html || "") });
+  const kept = /* @__PURE__ */ new Set();
+  let origin = "";
+  const entries = source.replace(/\s*<url>[\s\S]*?<\/url>/g, (entry) => {
+    const loc = /<loc>\s*([^<]+?)\s*<\/loc>/.exec(entry)?.[1];
+    let url;
+    try {
+      url = new URL(loc.replaceAll("&amp;", "&"), "https://site.invalid");
+    } catch {
+      return entry;
+    }
+    if (url.hostname !== "site.invalid") origin = url.origin;
+    const address = decoded(url.pathname);
+    const page = built.get(normalizeRoute2(address));
+    if (page ? notListed(page.file, page.html, manifest) : !(SHOP_ADDRESS.test(address) || isFile(address))) return "";
+    kept.add(normalizeRoute2(address));
+    return entry;
+  });
+  const files = [...built.values()].map(({ file }) => `/${file.replace(/(^|\/)index\.html$/i, "$1").replace(/\.html?$/i, "")}`);
+  const added = sitemapAddresses(files, pages2, { manifest }).filter((address) => !kept.has(normalizeRoute2(decoded(address)))).map((address) => `<url><loc>${xml(origin + encodeURI(decoded(address)))}</loc></url>`).join("");
+  return entries.replace(/<\/urlset>/i, () => `${added}</urlset>`);
+}
 function languageSitemap(routes, origin) {
-  const escape3 = (value) => String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
+  const escape4 = (value) => String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${routes.map((route2) => `  <url><loc>${escape3(origin + route2)}</loc></url>`).join("\n")}
+${routes.map((route2) => `  <url><loc>${escape4(origin + route2)}</loc></url>`).join("\n")}
 </urlset>
 `;
 }
@@ -15781,6 +15816,7 @@ ${routes.map((route2) => `  <url><loc>${escape3(origin + route2)}</loc></url>`).
 // scripts/shared-site-layout.mjs
 init_dist();
 import { cp, mkdir, readFile as readFile3, readdir, rm, writeFile } from "node:fs/promises";
+import { statSync } from "node:fs";
 import path3 from "node:path";
 import { createHash } from "node:crypto";
 
@@ -16125,9 +16161,9 @@ var MAX_BACKGROUND_VALUE = 1200;
 function selectorWeight(selector) {
   const plain = String(selector).replace(/\[[^\]]*\]/g, "[]").replace(/:(?:not|is|where|has)\(/gi, " (");
   const ids = (plain.match(/#[\w-]+/g) || []).length;
-  const classes = (plain.match(/\.[\w-]+|\[\]|:(?!:)[\w-]+/g) || []).length;
+  const classes2 = (plain.match(/\.[\w-]+|\[\]|:(?!:)[\w-]+/g) || []).length;
   const types2 = (plain.match(/(?:^|[\s>+~(])[a-zA-Z][\w-]*/g) || []).length;
-  return ids * 1e4 + classes * 100 + types2;
+  return ids * 1e4 + classes2 * 100 + types2;
 }
 function ruleBackground(body) {
   let found = null;
@@ -16282,8 +16318,8 @@ function sectionName(node, blocks, blockId, route2) {
   const heading = block?.heading || "";
   if (heading) return String(heading).replace(/\s+/g, " ").trim().slice(0, 60);
   const prefix = String(route2 || "/") === "/" ? "home" : String(route2).replace(/^\/+|\/+$/g, "").replace(/\//g, "-");
-  const words = String(blockId || "").replace(new RegExp(`^${prefix}-`), "").replace(/-/g, " ").trim();
-  return words ? `${words.charAt(0).toUpperCase()}${words.slice(1)}` : "This page";
+  const words2 = String(blockId || "").replace(new RegExp(`^${prefix}-`), "").replace(/-/g, " ").trim();
+  return words2 ? `${words2.charAt(0).toUpperCase()}${words2.slice(1)}` : "This page";
 }
 function ratioShape(ratio) {
   if (!Number.isFinite(ratio) || ratio <= 0) return "";
@@ -16381,13 +16417,13 @@ function proposeTags(html, { route: route2 = "/", styles = "" } = {}) {
     if (hasElementChildren && buttonLike($2, node) && safeButtonHref(href) && !inChrome && !closest(node, COMMERCE_REGIONS) && !closest(node, "nav, header, footer, [data-ww-event-template]")) {
       const block = blockAt(offset2);
       if (!block) continue;
-      const words = wholeText.replace(/[\s>›»→]+$/u, "").slice(0, 40).trim();
+      const words2 = wholeText.replace(/[\s>›»→]+$/u, "").slice(0, 40).trim();
       const count = proposed.filter((entry) => entry.kind === "url" && entry.block === block).length + 1;
       proposed.push({
         id: slotId(block, count === 1 ? "link" : `link-${count}`),
         block,
         kind: "url",
-        label: words ? `${words} link` : `Link${count > 1 ? ` ${count}` : ""}`,
+        label: words2 ? `${words2} link` : `Link${count > 1 ? ` ${count}` : ""}`,
         group: sectionName(node, blocks, block, route2),
         help: "Where this button goes.",
         part: "link",
@@ -16426,9 +16462,9 @@ function proposeTags(html, { route: route2 = "/", styles = "" } = {}) {
     const formatted = hasElements && TEXT_TAGS.includes(node.tagName) ? formattedWords(node) : null;
     if (hasElements && formatted === null) continue;
     if (formatted !== null) formattedNodes.add(node);
-    const words = formatted ?? element.text().replace(/\s+/g, " ").trim();
-    if (!words || words.length > MAX_TEXT_LENGTH) continue;
-    if (leafRole && !/[\p{L}\p{N}]/u.test(words)) continue;
+    const words2 = formatted ?? element.text().replace(/\s+/g, " ").trim();
+    if (!words2 || words2.length > MAX_TEXT_LENGTH) continue;
+    if (leafRole && !/[\p{L}\p{N}]/u.test(words2)) continue;
     const heading = /^h[1-6]$/.test(node.tagName);
     const role2 = heading ? "heading" : node.tagName === "li" ? "item" : leafRole || "text";
     const { suffix, ordinal } = next(block, role2);
@@ -16441,7 +16477,7 @@ function proposeTags(html, { route: route2 = "/", styles = "" } = {}) {
       // Arts District · San Antonio" - and giving that a textarea is as wrong
       // as giving a three-sentence paragraph a single-line input where the
       // owner cannot see what they are editing. The length decides.
-      kind: (heading || words.length <= SINGLE_LINE_LENGTH) && !words.includes("\n") ? "text" : "multiline",
+      kind: (heading || words2.length <= SINGLE_LINE_LENGTH) && !words2.includes("\n") ? "text" : "multiline",
       ...formatted !== null ? { format: "inline" } : {},
       // The label says WHAT, the group says WHERE. Splitting them is what
       // keeps the label short enough to read: "Paragraph 2" under a heading
@@ -16454,7 +16490,7 @@ function proposeTags(html, { route: route2 = "/", styles = "" } = {}) {
       route: route2,
       node,
       offset: offsetOf(node),
-      current: words
+      current: words2
     });
   }
   const imagesInBlock = /* @__PURE__ */ new Map();
@@ -16561,8 +16597,8 @@ function proposeTags(html, { route: route2 = "/", styles = "" } = {}) {
   }
   for (const { node, rule } of styles ? stylesheetBackgrounds($2, styles) : []) {
     if (!blockAt(offsetOf(node)) || !free(node)) continue;
-    const words = rule.selector.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
-    background(node, `bg-${words || "rule"}-${stableHash(rule.selector).slice(0, 6)}`, rule.image);
+    const words2 = rule.selector.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
+    background(node, `bg-${words2 || "rule"}-${stableHash(rule.selector).slice(0, 6)}`, rule.image);
   }
   const claimedNodes = new Set(proposed.map((entry) => entry.node));
   for (const entry of proposed) if (!entry.block && chromePartOf(entry.node)) entry.chrome = chromePartOf(entry.node);
@@ -16635,8 +16671,8 @@ function proposeChromeTags($2, { route: route2, claimed, inContent, closest = cl
     const part = chromePartOf(root);
     const prefix = CHROME_ID_PREFIX[part];
     const group = CHROME_GROUPS[part];
-    const inside = $2(root).find("*").addBack().toArray();
-    for (const node of inside) {
+    const inside2 = $2(root).find("*").addBack().toArray();
+    for (const node of inside2) {
       if (node.type !== "tag" || claimed.has(node) || node.attribs?.[EDIT_ATTRIBUTE]) continue;
       const element = $2(node);
       if (closest(node, CHROME_SKIP) || closest(node, COMMERCE_REGIONS)) continue;
@@ -16644,7 +16680,7 @@ function proposeChromeTags($2, { route: route2, claimed, inContent, closest = cl
       const link = closest(node, "a[href]");
       if (link && link !== node && (claimed.has(link) || /^(?:tel|mailto):/i.test(String(link.attribs.href)) || socialFor(link.attribs.href))) continue;
       const offset2 = offsetOf(node);
-      const words = element.text().replace(/\s+/g, " ").trim();
+      const words2 = element.text().replace(/\s+/g, " ").trim();
       const elementChildren = (node.children || []).some((child) => child.type === "tag");
       const brand = Boolean(closest(node, "[data-ww-header-role='brand'], .ww-sh-brand, .navbar-brand, .brand, .logo"));
       if (node.tagName === "img") {
@@ -16674,24 +16710,24 @@ function proposeChromeTags($2, { route: route2, claimed, inContent, closest = cl
         const href = String(element.attr("href") || "").trim();
         if (!href || /^(?:tel|mailto|javascript|data):/i.test(href) || socialFor(href)) continue;
         const button = element.attr("data-ww-nav-button") !== void 0 || buttonLike($2, node);
-        const name = words || String(element.attr("aria-label") || element.attr("title") || "").trim();
+        const name = words2 || String(element.attr("aria-label") || element.attr("title") || "").trim();
         const inNav = Boolean(closest(node, "nav, [role='navigation'], #primary-nav"));
         const kindOf = part === "header" ? button ? "Menu button" : inNav ? "Menu" : "Link" : "Link";
         if (!elementChildren) {
-          if (!words || !/[\p{L}\p{N}]/u.test(words) || words.length > SINGLE_LINE_LENGTH) continue;
+          if (!words2 || !/[\p{L}\p{N}]/u.test(words2) || words2.length > SINGLE_LINE_LENGTH) continue;
           proposed.push({
-            id: claim(`${prefix}-link-${hrefWords(href)}`, `text:${href}|${words}`),
+            id: claim(`${prefix}-link-${hrefWords(href)}`, `text:${href}|${words2}`),
             kind: "text",
             chrome: part,
             group,
-            label: brand ? "Site name" : `${kindOf}: ${shortLabel(words)}`,
+            label: brand ? "Site name" : `${kindOf}: ${shortLabel(words2)}`,
             help: "",
             part: "text",
             shown: "",
             route: route2,
             node,
             offset: offset2,
-            current: words
+            current: words2
           });
           continue;
         }
@@ -16715,13 +16751,13 @@ function proposeChromeTags($2, { route: route2, claimed, inContent, closest = cl
       const leafRole = LEAF_ROLES[node.tagName];
       if (!TEXT_TAGS.includes(node.tagName) && !leafRole) continue;
       if (node.tagName === "a" || node.tagName === "button" || node.tagName === "label" || elementChildren) continue;
-      if (!words || words.length > MAX_TEXT_LENGTH || !/[\p{L}\p{N}]/u.test(words)) continue;
+      if (!words2 || words2.length > MAX_TEXT_LENGTH || !/[\p{L}\p{N}]/u.test(words2)) continue;
       const heading = /^h[1-6]$/.test(node.tagName);
       const role2 = heading ? "heading" : node.tagName === "li" ? "item" : leafRole || "text";
       const n = next(`${part}:${role2}`);
       proposed.push({
-        id: claim(`${prefix}-${role2 === "heading" ? "heading" : "text"}-${idWords(words)}`, `${role2}:${words}`),
-        kind: heading || words.length <= SINGLE_LINE_LENGTH ? "text" : "multiline",
+        id: claim(`${prefix}-${role2 === "heading" ? "heading" : "text"}-${idWords(words2)}`, `${role2}:${words2}`),
+        kind: heading || words2.length <= SINGLE_LINE_LENGTH ? "text" : "multiline",
         chrome: part,
         group,
         label: `${ROLE_NAMES[role2]}${n > 1 ? ` ${n}` : ""}`,
@@ -16731,7 +16767,7 @@ function proposeChromeTags($2, { route: route2, claimed, inContent, closest = cl
         route: route2,
         node,
         offset: offset2,
-        current: words
+        current: words2
       });
     }
   }
@@ -16862,6 +16898,57 @@ function tagContent(html, { route: route2 = "/", styles = "", chromeOnly = false
   return { html: updated, tagged };
 }
 
+// scripts/migration/source-map-blocks.mjs
+init_dist();
+var MARKERS = /website\.components\.map|sqs-block-map/;
+var SOURCE_MAP_CSS = "/* ww-source-map */\n.ww-source-map{display:block;width:100%;height:100%;min-height:280px;border:0}";
+var attr2 = (node, name) => node.attrs?.find((entry) => entry.name === name)?.value ?? "";
+var classes = (node) => attr2(node, "class").split(/\s+/);
+var escape2 = (value) => String(value).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+var words = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
+var json = (value) => {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+};
+function* inside(node) {
+  for (const child of node.childNodes || []) {
+    yield child;
+    yield* inside(child);
+  }
+}
+function sourceMapPlace(location) {
+  if (!location || typeof location !== "object") return null;
+  const address = [location.addressLine1, location.addressLine2].map(words).filter(Boolean);
+  const number = (value) => value === null || value === "" || !Number.isFinite(Number(value)) ? null : Number(value);
+  const lat = number(location.markerLat ?? location.mapLat), lng = number(location.markerLng ?? location.mapLng);
+  const name = words(location.addressTitle);
+  const query = address.length ? [name, ...address].filter(Boolean).join(", ") : lat === null || lng === null ? "" : `${lat},${lng}`;
+  if (!query) return null;
+  const zoom = Math.round(number(location.mapZoom) ?? 15);
+  return { query, zoom: Math.min(20, Math.max(3, zoom)), title: `Map: ${address.length ? query : name || "our location"}` };
+}
+function drawSourceMaps(html) {
+  const source = String(html ?? "");
+  if (!MARKERS.test(source)) return source;
+  const edits = [];
+  for (const block of inside(parse4(source, { sourceCodeLocationInfo: true }))) {
+    if (attr2(block, "data-definition-name") !== "website.components.map" && !classes(block).includes("sqs-block-map")) continue;
+    const parts = [...inside(block)];
+    if (parts.some((node) => node.tagName === "iframe")) continue;
+    const drawn = parts.find((node) => attr2(node, "data-context"));
+    const box = drawn || parts.find((node) => classes(node).includes("sqs-block-content"));
+    const place = sourceMapPlace(json(attr2(drawn || block, drawn ? "data-context" : "data-block-json"))?.location);
+    const at2 = box?.sourceCodeLocation;
+    if (!place || !at2?.startTag || !at2.endTag) continue;
+    const src = `https://maps.google.com/maps?q=${encodeURIComponent(place.query)}&z=${place.zoom}&output=embed`;
+    edits.push([at2.startTag.endOffset, at2.endTag.startOffset, `<iframe class="ww-source-map" src="${escape2(src)}" title="${escape2(place.title)}" loading="lazy" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>`]);
+  }
+  return edits.sort((a, b) => b[0] - a[0]).reduce((text, [from, to, map]) => text.slice(0, from) + map + text.slice(to), source);
+}
+
 // scripts/shared-site-layout.mjs
 var MANIFEST = "layout/pages.json";
 var read = (site, file) => readFile3(path3.join(site, file), "utf8");
@@ -16871,7 +16958,7 @@ var optional = (site, file) => read(site, file).catch((error) => {
 });
 var route = (file) => file === "index.html" ? "/" : "/" + file.replace(/index\.html$/, "");
 var id = (value) => createHash("sha256").update(value).digest("hex").slice(0, 24);
-var escape2 = (value) => String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+var escape3 = (value) => String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 function find(node, tag) {
   if (node.tagName === tag) return node;
   for (const child of node.childNodes || []) {
@@ -16919,12 +17006,12 @@ function leadingHeaderBackdrop(html) {
   const main = find(parse4(html, { sourceCodeLocationInfo: true }), "main");
   const image = find(main || {}, "img");
   let background = image?.parentNode;
-  while (background && !(background.attrs || []).some((attr2) => attr2.name === "class" && attr2.value.split(/\s+/).includes("section-background"))) background = background.parentNode;
-  if (!background?.sourceCodeLocation || background.attrs.some((attr2) => attr2.name === "data-ww-header-backdrop")) return html;
+  while (background && !(background.attrs || []).some((attr3) => attr3.name === "class" && attr3.value.split(/\s+/).includes("section-background"))) background = background.parentNode;
+  if (!background?.sourceCodeLocation || background.attrs.some((attr3) => attr3.name === "data-ww-header-backdrop")) return html;
   const offset2 = background.sourceCodeLocation.startTag.endOffset - 1;
   for (const tag of ["h1", "h2", "p", "button", "input"]) {
     const node = find(main, tag);
-    if (node?.sourceCodeLocation?.startOffset < background.sourceCodeLocation.startOffset && !(node.attrs || []).some((attr2) => attr2.name === "class" && attr2.value.includes("ww-page-title"))) return html;
+    if (node?.sourceCodeLocation?.startOffset < background.sourceCodeLocation.startOffset && !(node.attrs || []).some((attr3) => attr3.name === "class" && attr3.value.includes("ww-page-title"))) return html;
   }
   return html.slice(0, offset2) + " data-ww-header-backdrop" + html.slice(offset2);
 }
@@ -16970,15 +17057,17 @@ async function adoptSharedLayout(site) {
     const html = await read(site, "public/" + file);
     const title = find(parse4(html), "h1");
     const text = (node2) => (node2?.value || "") + (node2?.childNodes || []).map(text).join("");
-    const node = "<title>" + escape2(text(title) || route(file)) + "</title>";
+    const node = "<title>" + escape3(text(title) || route(file)) + "</title>";
     const key = id(node);
     manifest.headNodes[key] = node;
     manifest.pages[route(file)] = { head: [key] };
   }
+  let mapped = false;
   for (const file of files) {
     if (manifest.pages[route(file)]?.standalone) continue;
     const html = await read(site, "public/" + file);
-    const next = leadingHeaderBackdrop(html);
+    const next = drawSourceMaps(leadingHeaderBackdrop(html));
+    mapped ||= next.includes('class="ww-source-map"');
     if (next !== html) await writeFile(path3.join(site, "public", file), next);
   }
   const mobileApp = await optional(site, "public/app.js");
@@ -17008,6 +17097,7 @@ async function adoptSharedLayout(site) {
     const to = from >= 0 ? stylesheet.indexOf(".ww-header-actions[hidden]{display:none!important}", from) : -1;
     stylesheet = from >= 0 && to >= 0 ? stylesheet.slice(0, from) + HEADER_NAV_CSS.trimEnd() + stylesheet.slice(to + ".ww-header-actions[hidden]{display:none!important}".length) : stylesheet + "\n" + HEADER_NAV_CSS + "\n";
   }
+  if (mapped && stylesheet !== null && !stylesheet.includes("/* ww-source-map */")) stylesheet += "\n" + SOURCE_MAP_CSS + "\n";
   if (stylesheet !== null) stylesheet = stylesheet.replace("inset-block-start:auto!important;margin-block-end:0}", "inset-block-start:auto!important}");
   if (stylesheet !== styles) await writeFile(path3.join(site, "public/styles.css"), stylesheet);
   const generation = JSON.parse(await optional(site, ".site-generation.json") || "null");
@@ -17082,7 +17172,7 @@ async function renderSharedSource(site, file, html, sources = null) {
   validateContent(html, file);
   const attributes = (values2) => Object.entries(values2 || {}).map(([name, value]) => {
     if (!/^[a-zA-Z_:][\w:.-]*$/.test(name)) throw Error("Invalid layout attribute");
-    return name + '="' + escape2(value) + '"';
+    return name + '="' + escape3(value) + '"';
   }).join(" ");
   const chrome = chromeForRoute(sources, route(file));
   const values = { htmlAttributes: attributes(page.htmlAttributes || manifest.defaults.htmlAttributes), bodyAttributes: attributes(page.bodyAttributes || manifest.defaults.bodyAttributes), head: sources.head + "\n" + (page.head || []).map((key) => {
@@ -17115,6 +17205,13 @@ async function compileSharedSite(site, { check = false, strictLanguages = null }
       const config = JSON.parse(await read(site, "i18n/site.json"));
       const manifestNow = JSON.parse(await optional(site, MANIFEST) || "null");
       await writeFile(path3.join(out, "sitemap.xml"), languageSitemap(sitemapAddresses(localized.routes, localized.pages, { origin: config.origin, manifest: manifestNow, languages: config.targets || [] }), config.origin));
+    } else {
+      const manifestNow = JSON.parse(await optional(site, MANIFEST) || "null");
+      const isFile = (address) => {
+        const file = path3.join(out, address);
+        return file.startsWith(out + path3.sep) && Boolean(statSync(file, { throwIfNoEntry: false })?.isFile());
+      };
+      await writeFile(path3.join(out, "sitemap.xml"), siteSitemap(await optional(site, "public/sitemap.xml"), localized.pages, { manifest: manifestNow, isFile }));
     }
   }
   return { layout: true, composed: check ? [] : files, drifted: [], skipped: [], pages: localized.pages.length, output: "dist", translationWarnings: localized.warnings };

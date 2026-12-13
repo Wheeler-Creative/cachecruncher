@@ -28,7 +28,7 @@ import { CONTENT_RULES_VERSION, I18N_ATTRIBUTES, contentTransforms, creditShown,
 import { NEWSLETTER_RENDER_VERSION, newsletterPath, newsletterSiteName, publishedNewsletters, replaceNewsletterPdfs, serveNewsletter } from "./newsletter-site.js";
 import { COLLECTIONS_RENDER_VERSION, addCollectionNav, addSitemapPages, collectionSitemap, fillCollectionPlaces, parseCollectionsIndex, serveCollection } from "./collection-pages-site.js";
 import { DATED_RENDER_VERSION, addModuleNav, eventHighlights, moduleNavLinks, newsletterSnapshot, parseEventsSnapshot, serveDatedPage } from "./dated-page-site.js";
-import { eventPagePaths, parseEventPages, serveEventPage } from "./event-page-site.js";
+import { eventPageMap, eventPagePaths, eventShareCard, parseEventPages, serveEventPage } from "./event-page-site.js";
 import { parseLooks } from "./look-site.js";
 import { POPUPS_RENDER_VERSION, activePopup, addPopup, parsePopups, popupAsset } from "./popup-site.js";
 import { FAQ_PAGE_PATH, FAQ_RENDER_VERSION, addFaqs, parseFaqs, serveFaqPage } from "./faq-site.js";
@@ -797,6 +797,16 @@ export function withSiteContent(handler, options = {}) {
         return response;
       }
       if (!resolvable(response)) return response;
+      // A page of the website's own that an event opens is texted with that event's picture and words, and shows its
+      // map when the owner turned one on (event-page-site.js).
+      if (request.method === "GET" && events.enabled && !asWritten) {
+        try {
+          response = eventShareCard(response, await eventPagesFor(env), new URL(request.url), { language: options.language || "en" });
+        } catch { /* the card as the website wrote it */ }
+        try {
+          response = eventPageMap(response, await eventPagesFor(env), new URL(request.url), { language: options.language || "en" });
+        } catch { /* the page as the website wrote it */ }
+      }
       try {
         // The pages' own Book buttons and request forms, as bookings are on or off right now.
         if (siteId && !asWritten) response = applyBookingPlaces(response, scheduler);

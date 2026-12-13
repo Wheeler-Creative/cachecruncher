@@ -292,6 +292,37 @@ export function siteButtonClass(html) {
 // The account pages' and the booking page's CSP: the website's own assets, plus the sign-in and payment services the
 // customer controls connect to.
 const ACCOUNT_CSP = "default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/ https://www.recaptcha.net https://js.stripe.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://*.supabase.co; frame-src https://challenges.cloudflare.com https://www.google.com/recaptcha/ https://www.recaptcha.net https://*.stripe.com; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+// The tag a file carries (an ETag), as it is passed between the browser and the platform: quoted, never longer than a hash.
+const ASSET_TAG = /^(?:W\/)?"[A-Za-z0-9+/=_.:-]{1,128}"(?:\s*,\s*(?:W\/)?"[A-Za-z0-9+/=_.:-]{1,128}"){0,3}$/;
+// WHAT THE ACCOUNT PAGE STARTS AT ONCE. Its script and the files that script imports are one after another (a file is
+// asked for only when the one before it has come), and its first calls (the sign-in settings, the account summary, for a
+// returning member the member screens' first read) used to wait for all of them, so a visit was the sum of the three.
+// The page now names the whole chain up front, so the browser asks for every file together, and starts those calls
+// itself from the top of its head, ahead of the website's stylesheets. The page's own script takes what was started
+// (once, for the same sign-in) and asks the usual way for anything it does not find (public/customer-login.js
+// takePageStart, public/guest-auth.js, public/member-door.js warmHome). Only an ordinary visit to /_account/ starts the
+// summary and member screens: no address tokens, no owner's view, and a sign-in good for another minute (customer-login.js
+// savedSession, which this repeats).
+const ACCOUNT_CHAIN = ['guest-auth.js', 'customer-login.js', 'scheduler-ui.js', ...[...assets].filter((name) => name.startsWith('vendor/'))];
+export function accountPageStart(siteId) {
+  const id = JSON.stringify(String(siteId)).replace(/</g, '\\u003c');
+  const script = `(function(){try{var id=${id},w=window,e=w.__wwEarly={site:id};`
+    + `function get(k){try{return localStorage.getItem(k)}catch(x){return null}}`
+    + `function done(r){return r.json().then(function(j){return{ok:r.ok,result:j}},function(){return{ok:r.ok,result:{}}})}`
+    + `function more(){return typeof AbortSignal!=='undefined'&&AbortSignal.timeout?{signal:AbortSignal.timeout(30000)}:{}}`
+    + `e.config=fetch('/_account/api/config',more()).then(done);e.config.catch(function(){});`
+    + `if(location.pathname.replace(/\\/+$/,'')!=='/_account'||location.search||location.hash)return;`
+    + `try{if(sessionStorage.getItem('ww-account-view:'+id))return}catch(x){return}`
+    + `var h='',raw=get('ww-guest-'+id);`
+    + `if(raw){var s=JSON.parse(raw);if(s&&typeof s.access_token==='string'&&s.access_token&&Number(s.expires_at)*1000>Date.now()+60000)h='Bearer '+s.access_token;else return}`
+    + `var a=h?{authorization:h}:{};`
+    + `e.summary={header:h,read:fetch('/_account/api/account?action=summary',Object.assign({headers:Object.assign({'content-type':'application/json'},a)},more())).then(done)};e.summary.read.catch(function(){});`
+    + `if(h&&get('ww-door-'+id)==='1'){e.home={header:h,at:Date.now(),read:fetch('/_account/api/members?action=home',Object.assign({method:'POST',headers:Object.assign({'content-type':'application/json'},a),body:'{"action":"home"}'},more())).then(done)};e.home.read.catch(function(){});`
+    + `['member-door.js','member-door.words.js'].forEach(function(n){var l=document.createElement('link');l.rel='modulepreload';l.href='/_account/assets/'+n;document.head.appendChild(l)});`
+    + `var c=document.createElement('link');c.rel='preload';c.as='style';c.href='/_account/assets/member-door.css';document.head.appendChild(c)}`
+    + `}catch(x){}})();`;
+  return ACCOUNT_CHAIN.map((name) => `<link rel="modulepreload" href="/_account/assets/${name}">`).join('') + `<script>${script}</script>`;
+}
 function privatePage(composed, { head = false } = {}) {
   const headers = new Headers(composed.headers); for (const [key, value] of Object.entries(privateHeaders)) headers.set(key, value);
   headers.delete('content-security-policy');
@@ -328,9 +359,16 @@ export async function customerAccountRoute(request, env, { siteId, snapshot, sch
     if (!assets.has(name)) return reply('Not found.', 404);
     if (!['GET', 'HEAD'].includes(request.method)) return reply('Method not allowed.', 405);
     try {
-      const response = await fetch(new URL(name === 'jaybird-logo.png' ? '/img/jaybird-logo.png' : `/${name}`, platformOrigin), { redirect: 'manual', signal: AbortSignal.timeout(15000) });
-      if (response.status >= 300 && response.status < 400) { await response.body?.cancel(); return reply('Account assets are temporarily unavailable.', 503); }
-      return new Response(request.method === 'HEAD' ? null : response.body, { status: response.status, headers: { ...privateHeaders, 'content-type': name === 'jaybird-logo.png' ? 'image/png' : name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8' } });
+      // A file the browser already holds is asked about, not sent again: the platform's own tag for it goes both ways, and an
+      // unchanged file answers 304. Every visit still asks, so the files of one page always come from one release.
+      const known = request.headers.get('if-none-match') || '';
+      const response = await fetch(new URL(name === 'jaybird-logo.png' ? '/img/jaybird-logo.png' : `/${name}`, platformOrigin), { redirect: 'manual', signal: AbortSignal.timeout(15000),
+        ...(ASSET_TAG.test(known) ? { headers: { 'if-none-match': known } } : {}) });
+      if (response.status >= 300 && response.status < 400 && response.status !== 304) { await response.body?.cancel(); return reply('Account assets are temporarily unavailable.', 503); }
+      const kept = response.ok || response.status === 304, tag = kept ? response.headers.get('etag') : null;
+      return new Response(request.method === 'HEAD' || response.status === 304 ? null : response.body, { status: response.status, headers: { ...privateHeaders,
+        ...(kept ? { 'cache-control': 'public, max-age=0, must-revalidate', ...(tag && ASSET_TAG.test(tag) ? { etag: tag } : {}) } : {}),
+        'content-type': name === 'jaybird-logo.png' ? 'image/png' : name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8' } });
     } catch { return reply('Account assets are temporarily unavailable.', 503); }
   }
   if (path === '/_account/api/upload') return accountUpload(request, env, { siteId, snapshot, url, platformOrigin, reply });
@@ -392,7 +430,7 @@ export async function customerAccountRoute(request, env, { siteId, snapshot, sch
   // The account pages wear the site's own customer-account theme; portal.css stays on the portal, since its :root tokens
   // would restyle the website around them.
   const head = '<meta name="robots" content="noindex,nofollow"><link rel="stylesheet" href="/_account/assets/customer-account.css"><script type="module" src="/_account/assets/customer-account.js"></script>';
-  return privatePage(composeCollectionPage(home, { head, body }, { title: 'My account', origin: url.origin, canonical: new URL(path, url.origin).href, keepMain: true }), { head: request.method === 'HEAD' });
+  return privatePage(composeCollectionPage(home, { head, first: accountPageStart(siteId), body }, { title: 'My account', origin: url.origin, canonical: new URL(path, url.origin).href, keepMain: true }), { head: request.method === 'HEAD' });
 }
 // A file sent from the account's documents section: same origin, one of the kinds a document may be, up to 25 MB, read
 // to its end here so nothing larger reaches the platform. The sign-in rides along; the platform decides who may send.
