@@ -7,7 +7,7 @@
 // exactly as the page wrote it - which is also what a website shows before its questions were ever brought in.
 
 import { FAQ_RENDER_VERSION, MAX_FAQ_LISTS, normalizeFaqList, renderFaqItems } from "./faq-render.js";
-import { composeCollectionPage } from "./collection-pages-site.js";
+import { composeCollectionPage, pageAdditions } from "./collection-pages-site.js";
 
 export { FAQ_RENDER_VERSION };
 
@@ -72,7 +72,8 @@ export function renderFaqFragment(index, { language = "en" } = {}) {
 // Serves the FAQ page at /faq/ when the published file asks for one, or null for any other request so the website
 // answers it. shell(path) is the website's own page at path, which lends its header, footer and styles; a website that
 // has a page of its own at /faq/ keeps it.
-export async function serveFaqPage(request, index, { shell, language = "en" } = {}) {
+// additions answers the website's page additions (parsePageAdditions), read only for a page that is drawn here.
+export async function serveFaqPage(request, index, { shell, language = "en", additions = null } = {}) {
   const page = index?.enabled ? index.page : null;
   if (!page || !["GET", "HEAD"].includes(request.method)) return null;
   const url = new URL(request.url);
@@ -85,7 +86,9 @@ export async function serveFaqPage(request, index, { shell, language = "en" } = 
   const home = shell ? await Promise.resolve().then(() => shell("/")).catch(() => null) : null;
   const fragment = renderFaqFragment(index, { language });
   if (home?.ok && (home.headers.get("content-type") || "").includes("text/html")) {
-    const composed = composeCollectionPage(home, fragment, { title: page.title || page.label, summary: page.description || "", origin: url.origin, canonical: `${url.origin}${FAQ_PAGE_PATH}` });
+    const added = pageAdditions(await Promise.resolve().then(() => additions?.()).catch(() => null), { kind: "faq", values: { title: page.title || page.label,
+      summary: page.description || "", url: `${url.origin}${FAQ_PAGE_PATH}`, language, origin: url.origin } });
+    const composed = composeCollectionPage(home, fragment, { title: page.title || page.label, summary: page.description || "", origin: url.origin, canonical: `${url.origin}${FAQ_PAGE_PATH}`, additions: added });
     composed.headers.set("x-ww-faq-page", "1");
     return request.method === "HEAD" ? new Response(null, composed) : composed;
   }

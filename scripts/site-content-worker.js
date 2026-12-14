@@ -26,9 +26,9 @@
 
 import { CONTENT_RULES_VERSION, I18N_ATTRIBUTES, contentTransforms, creditShown, imageContent, languageContent, parseContent, parseImageIndex, seoVerificationFile } from "./site-content-rules.js";
 import { NEWSLETTER_RENDER_VERSION, newsletterPath, newsletterSiteName, publishedNewsletters, replaceNewsletterPdfs, serveNewsletter } from "./newsletter-site.js";
-import { COLLECTIONS_RENDER_VERSION, addCollectionNav, addSitemapPages, collectionSitemap, fillCollectionPlaces, parseCollectionsIndex, serveCollection } from "./collection-pages-site.js";
+import { COLLECTIONS_RENDER_VERSION, PAGE_ADDITIONS_PATH, addCollectionNav, addSitemapPages, collectionSitemap, fillCollectionPlaces, parseCollectionsIndex, parsePageAdditions, serveCollection } from "./collection-pages-site.js";
 import { DATED_RENDER_VERSION, addModuleNav, eventHighlights, moduleNavLinks, newsletterSnapshot, parseEventsSnapshot, serveDatedPage } from "./dated-page-site.js";
-import { eventPageMap, eventPagePaths, eventShareCard, parseEventPages, serveEventPage } from "./event-page-site.js";
+import { PAGE_CONTENT_HEADER, eventPageContent, eventPageMap, eventPagePaths, eventShareCard, parseEventPages, serveEventPage } from "./event-page-site.js";
 import { parseLooks } from "./look-site.js";
 import { POPUPS_RENDER_VERSION, activePopup, addPopup, parsePopups, popupAsset } from "./popup-site.js";
 import { FAQ_PAGE_PATH, FAQ_RENDER_VERSION, addFaqs, parseFaqs, serveFaqPage } from "./faq-site.js";
@@ -621,6 +621,18 @@ export function withSiteContent(handler, options = {}) {
     if (text !== signupFormsMemo.text) signupFormsMemo = { text, snapshot: parseSignupForms(text, siteId) };
     return signupFormsMemo.snapshot;
   };
+  // The website's own additions to the pages drawn here (public/page-additions.json, written by set_page_addition): read
+  // from the website's own files, so a preview shows its own copy's, and only when a drawn page asks for them.
+  let additionsMemo = { at: 0, additions: [] };
+  const additionsFor = (request, env, ctx) => async () => {
+    if (Date.now() - additionsMemo.at < (options.ttlMs ?? CONTENT_TTL_MS)) return additionsMemo.additions;
+    const response = await handler.fetch(new Request(new URL(PAGE_ADDITIONS_PATH, request.url)), env, ctx).catch(() => null);
+    const json = response?.ok && /json/i.test(response.headers.get("content-type") || "");
+    const additions = json ? parsePageAdditions(await response.text().catch(() => "")) : [];
+    if (!json) await response?.body?.cancel?.();
+    additionsMemo = { at: Date.now(), additions };
+    return additions;
+  };
   const readList = (env, list) => {
     if (!listReaders.has(list)) listReaders.set(list, siteContentReader({ ...options, key: `site-integrations/${siteId}/collections/${list}.json` }));
     return listReaders.get(list)(env);
@@ -719,7 +731,7 @@ export function withSiteContent(handler, options = {}) {
       if (!response && collections.collections.length) {
         try {
           response = await serveCollection(request, collections, {
-            readList: (list) => readList(env, list),
+            readList: (list) => readList(env, list), additions: additionsFor(request, env, ctx),
             shell: (path = "/") => handler.fetch(new Request(new URL(path, request.url), { headers: request.headers }), env, ctx)
           });
         } catch { response = null; }
@@ -734,7 +746,7 @@ export function withSiteContent(handler, options = {}) {
       if (!response && events.page) {
         const pageLanguage = (options.languagePrefixes || []).find((code) => new URL(request.url).pathname.startsWith(`/${code}/`)) || options.language || "en";
         try {
-          response = await serveDatedPage(request, events, { language: pageLanguage,
+          response = await serveDatedPage(request, events, { language: pageLanguage, additions: additionsFor(request, env, ctx),
             shell: (path = "/") => handler.fetch(new Request(new URL(path, request.url), { headers: request.headers }), env, ctx) });
         } catch { response = null; }
         if (response && !resolvable(response)) return response;
@@ -743,7 +755,7 @@ export function withSiteContent(handler, options = {}) {
       // has at that address itself (a copied event page) stays its own.
       if (!response && events.enabled && !asWritten) {
         try {
-          response = await serveEventPage(request, await eventPagesFor(env), { language: options.language || "en",
+          response = await serveEventPage(request, await eventPagesFor(env), { language: options.language || "en", additions: additionsFor(request, env, ctx),
             shell: (path = "/") => handler.fetch(new Request(new URL(path, request.url), { headers: request.headers }), env, ctx),
             looks: () => looksFor(env), onLookFault });
         } catch { response = null; }
@@ -754,7 +766,7 @@ export function withSiteContent(handler, options = {}) {
       if (!response && faqs.page) {
         const pageLanguage = (options.languagePrefixes || []).find((code) => new URL(request.url).pathname.startsWith(`/${code}/`)) || options.language || "en";
         try {
-          response = await serveFaqPage(request, faqs, { language: pageLanguage,
+          response = await serveFaqPage(request, faqs, { language: pageLanguage, additions: additionsFor(request, env, ctx),
             shell: (path = "/") => handler.fetch(new Request(new URL(path, request.url), { headers: request.headers }), env, ctx) });
         } catch { response = null; }
         if (response && !resolvable(response)) return response;
@@ -902,9 +914,17 @@ export function withSiteContent(handler, options = {}) {
           : base;
         return preview.highlight ? markPreviewResponse(resolved) : advertiseRules(resolved, env, { signupForms: joins });
       }
-      const resolved = resolveContent(response, content, {
+      let resolved = resolveContent(response, content, {
         ...preview, origin: new URL(request.url).origin, images: await imagesFor(env).catch(() => null), ...written
       });
+      // A page of the website's own that is an event's page: what the event's owner changed on it, and the event's name
+      // and day where it wrote them (event-page-site.js eventPageContent). Last, so each piece is read as its visitors
+      // read it; not for the platform, which reads the page without it to list its pieces in the events form.
+      if (request.method === "GET" && events.enabled && !asWritten && !preview.highlight && request.headers.get(PAGE_CONTENT_HEADER) !== "off") {
+        try {
+          resolved = await eventPageContent(resolved, await eventPagesFor(env), new URL(request.url), { language: options.language || "en" });
+        } catch { /* the page without it */ }
+      }
       if (!preview.highlight) return advertiseRules(resolved, env, { signupForms: joins });
       // A page with an outline drawn on it is not the page: never index it,
       // and never let a cache serve it to somebody who did not ask for it.

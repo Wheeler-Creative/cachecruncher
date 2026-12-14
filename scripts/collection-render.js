@@ -7,8 +7,8 @@
 import { cleanTarget } from "./newsletter-blocks.js";
 
 // 6: pages drawn block by block from the pattern their set shares, links between lists, pages that stay the
-// website's own, lists with no list page.
-export const COLLECTIONS_RENDER_VERSION = 6;
+// website's own, lists with no list page. 7: the website's own additions to the pages drawn here (pageAdditions).
+export const COLLECTIONS_RENDER_VERSION = 7;
 
 // look: "site" draws the list in the website's own design when one was kept from its pages (see
 // src/collections/collection-stencil.js); "simple" always uses the layout below. Without a kept design both are the simple layout.
@@ -359,4 +359,275 @@ export function renderStencilItem(list, stencil, item, { language = "en" } = {})
     ? `<p class="ww-collection-date"><time datetime="${escape(item.date)}">${escape(formatItemDate(item.date, language))}</time></p>` : "";
   values.body = date + blocks.filter((block) => !slotted.has(block.key)).map((block) => blockMarkup(block, content[block.key], { lazy: true })).join("");
   return { head: "", body: fillStencil(stencil.main, values) };
+}
+
+// PAGE ADDITIONS: what a website adds to the pages its server draws (a list's pages and its list page, each event's page,
+// the events page, the questions page), which no file of the website holds. They are the website's own file,
+// public/page-additions.json, written only by set_page_addition (src/edits/site-tool-writes.js) and so changed, previewed
+// and published like any other file of the website, by the assistant's editor or an owner's own AI app. Each addition
+// says which pages it is for and what it adds there: <meta> tags in the head, writing before or after the page's own
+// content, and data for search engines (schema.org JSON-LD, such as a JobPosting on each job, which puts the jobs in
+// Google's job search). {{...}} is where each page's own values go, so one addition serves every page of its kind.
+//
+// {{title}} {{summary}} {{date}} {{url}} {{image}} {{language}} {{origin}} are the page's own (what a kind of page has
+// no value for is empty); on a list's pages {{block:key}} is a block's words (a photo, button or link as its full
+// address, a choice as its label), {{html:key}} a text block as HTML (a job's whole description), {{date:key}} a date
+// written in a block as 2026-12-31 or 31.12.2026. In data, a value a page leaves empty drops the property it is in
+// (values side by side with no words between keep those the page has), and a page that leaves empty what search
+// engines require of that kind gets no data at all, since broken data is worse than none. Nothing here is guessed.
+export const SEARCH_DATA_MAX = 6000;
+const SEARCH_TYPE = /^[A-Z][A-Za-z]{1,60}$/;
+const SEARCH_KEY = /^(?:@type|@id|[a-zA-Z][A-Za-z0-9]{0,60})$/;
+const SEARCH_VALUE = /\{\{\s*([^{}]*?)\s*\}\}/g;
+const PAGE_VALUES = Object.freeze(["title", "summary", "date", "url", "image", "language", "origin"]);
+const BLOCK_FORMS = Object.freeze(["block", "html", "date"]);
+// A website rating itself is what search engines refuse as self-serving, so a list cannot say it.
+const SELF_RATING = /^(?:aggregateRating|review|reviews|Review|AggregateRating|EmployerAggregateRating)$/;
+const SELF_RATING_WORDS = "Search data cannot rate or review the business itself: search engines treat that as self-serving and may penalise the website.";
+
+const isPlain = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+const present = (value) => value !== undefined && value !== null && value !== "" && !(typeof value === "object" && !Object.keys(value).length);
+const valueAt = (data, path) => path.reduce((value, key) => (value && typeof value === "object" ? (Array.isArray(value) ? value[0] : value)?.[key] : undefined), data);
+const says = (data, ...path) => present(valueAt(data, path));
+
+// What search engines require of the kinds of pages they show. A page whose values leave one empty gets no data; needs
+// is what whoever sets the data up is told.
+export const SEARCH_DATA_KINDS = Object.freeze({
+  JobPosting: Object.freeze({
+    ok: (data) => says(data, "title") && says(data, "description") && says(data, "datePosted") && says(data, "hiringOrganization", "name")
+      && (says(data, "jobLocation", "address", "addressCountry") || says(data, "applicantLocationRequirements"))
+      && String(data.description).trim() !== String(data.title).trim(),
+    // One sentence on one line, so it is translated whole.
+    needs: "A JobPosting needs title, description (the whole job as HTML), datePosted, hiringOrganization.name (\"confidential\" for an employer not named) and jobLocation.address.addressCountry, or applicantLocationRequirements for a fully remote job. Give validThrough as well when jobs close."
+  }),
+  BlogPosting: Object.freeze({ ok: (data) => says(data, "headline"), needs: "A BlogPosting needs a headline." }),
+  Article: Object.freeze({ ok: (data) => says(data, "headline"), needs: "An Article needs a headline." }),
+  NewsArticle: Object.freeze({ ok: (data) => says(data, "headline"), needs: "A NewsArticle needs a headline." }),
+  Event: Object.freeze({ ok: (data) => says(data, "name") && says(data, "startDate") && says(data, "location"), needs: "An Event needs name, startDate and location." })
+});
+
+// A text block's writing as plain words: no marks, no photos, links as their words.
+export function plainWriting(value) {
+  return String(value ?? "").replace(/\r\n?/g, "\n").split("\n").map((line) => line.trim())
+    .filter((line) => line && !PHOTO_LINE.test(line) && !/^-{3,}$/.test(line))
+    .map((line) => line.replace(/^(?:#{1,6}\s+|[-*•]\s+|\d{1,3}[.)]\s+|>\s?|\\)/, "").replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\*([^*]+)\*/g, "$1"))
+    .join(" ").replace(/\s+/g, " ").trim();
+}
+
+// A calendar day written in words: 2026-12-31, or 31.12.2026 and 31/12/2026 (day first). "" when there is none, or a
+// day and month that could be either way round.
+export function writtenDate(words) {
+  const text = String(words ?? "");
+  const iso = /(\d{4})-(\d{1,2})-(\d{1,2})/.exec(text);
+  const local = iso ? null : /(?:^|[^\d])(\d{1,2})([./])(\d{1,2})\2(\d{4})(?!\d)/.exec(text);
+  if (!iso && !local) return "";
+  let [year, month, day] = iso ? [iso[1], iso[2], iso[3]].map(Number) : [local[4], local[3], local[1]].map(Number);
+  // Written with slashes, the day may come second (12/31/2026); only a day over 12 says which it is.
+  if (local && local[2] === "/" && day <= 12 && month <= 12 && day !== month) return "";
+  if (local && local[2] === "/" && month > 12 && day <= 12) [month, day] = [day, month];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? date.toISOString().slice(0, 10) : "";
+}
+
+const placeParts = (expression) => {
+  const at = expression.indexOf(":");
+  return at < 0 ? { form: "", key: expression.trim() } : { form: expression.slice(0, at).trim(), key: expression.slice(at + 1).trim() };
+};
+
+// The values a kind of page has, checked in every {{...}} of an addition: a value no page of that kind has is refused.
+const placesProblem = (text, path, kind, { html = true } = {}) => {
+  const blockValues = kind === "list-page";
+  const names = `{{${PAGE_VALUES.join("}}, {{")}}}${blockValues ? ", or {{block:key}}, {{html:key}} or {{date:key}} with one of the list's blocks" : ""}`;
+  for (const [whole, expression] of String(text).matchAll(SEARCH_VALUE)) {
+    const { form, key } = placeParts(expression);
+    if (!form && PAGE_VALUES.includes(key)) continue;
+    if (form && blockValues && BLOCK_FORMS.includes(form) && /^[a-z][a-z0-9_]{0,31}$/.test(key) && (html || form !== "html")) continue;
+    if (form === "html" && blockValues && !html) return `The value ${whole} at ${path} cannot be HTML here: use {{block:${key}}}.`;
+    return `The value ${whole} at ${path} is not one a ${kind} page has. Use ${names}.`;
+  }
+  return "";
+};
+
+// Search data as an addition may hold it. Throws what is wrong. kind is the kind of page it is for.
+export function normalizeSearchData(input, kind = "list-page") {
+  if (!isPlain(input)) throw new Error('Data is one schema.org object, such as { "@type": "JobPosting", "title": "{{title}}", ... }.');
+  const typeOf = (value, path) => {
+    for (const type of [].concat(value)) {
+      if (typeof type !== "string" || !SEARCH_TYPE.test(type)) throw new Error(`"@type" at ${path} must be a schema.org type, such as JobPosting.`);
+      if (SELF_RATING.test(type)) throw new Error(SELF_RATING_WORDS);
+    }
+    return value;
+  };
+  const walk = (value, depth, path) => {
+    if (typeof value === "string") {
+      const problem = placesProblem(value, path, kind);
+      if (problem) throw new Error(problem);
+      return value;
+    }
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "boolean") return value;
+    if (depth > 5) throw new Error(`Data nests too deep at ${path}.`);
+    if (Array.isArray(value)) {
+      if (value.length > 20) throw new Error(`The list at ${path} is too long.`);
+      return value.map((entry, index) => walk(entry, depth + 1, `${path}[${index}]`));
+    }
+    if (isPlain(value)) {
+      const out = {};
+      for (const [key, entry] of Object.entries(value)) {
+        if (key === "@context" || entry === undefined || entry === null) continue;
+        if (!SEARCH_KEY.test(key)) throw new Error(`"${key}" at ${path} is not a schema.org property.`);
+        if (SELF_RATING.test(key)) throw new Error(SELF_RATING_WORDS);
+        out[key] = key === "@type" ? typeOf(entry, `${path}.@type`) : walk(entry, depth + 1, `${path}.${key}`);
+      }
+      return out;
+    }
+    throw new Error(`The value at ${path} must be words, a number, true or false, a list or an object.`);
+  };
+  const data = walk(input, 0, "data");
+  if (typeof data["@type"] !== "string") throw new Error('Data needs its kind as "@type", such as "JobPosting".');
+  if (JSON.stringify(data).length > SEARCH_DATA_MAX) throw new Error(`Data must be under ${SEARCH_DATA_MAX} characters.`);
+  const known = Object.hasOwn(SEARCH_DATA_KINDS, data["@type"]) ? SEARCH_DATA_KINDS[data["@type"]] : null;
+  if (known && !known.ok(data)) throw new Error(`Data is not complete. ${known.needs}`);
+  return data;
+}
+
+// The kinds of pages a website's server draws, and so may have additions. Only a list's pages have blocks.
+export const PAGE_KINDS = Object.freeze({
+  "list-page": "each page of a list (a job, a post): list names which list, or every list",
+  list: "a list's own page, where its pages are listed: list names which list, or every list",
+  event: "each event's own page",
+  events: "the events page",
+  faq: "the questions page"
+});
+export const PAGE_ADDITIONS_FILE = "public/page-additions.json";
+export const PAGE_ADDITIONS_PATH = "/page-additions.json";
+export const PAGE_ADDITIONS_MAX = 30;
+const ADDITION_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const LIST_ID = /^[a-z0-9][a-z0-9_-]{0,79}$/;
+const ADDITION_HTML_MAX = 4000;
+// What writing on a page may not carry: active content and what the website's own rules give one other way (scripts
+// are site behaviours, styles go in styles.css, another company's embed is an integration, a form posts somewhere real).
+const ACTIVE_MARKUP = /<\s*\/?\s*(?:script|style|iframe|frame|frameset|object|embed|applet|link|base|form)\b|\son[a-z]+\s*=|javascript\s*:|<meta[^>]*http-equiv/i;
+const META_ONLY = /^(?:\s*<meta\b[^<>]*>\s*)*$/i;
+
+// What is wrong with one addition, or "" when nothing is.
+export function pageAdditionProblem(addition) {
+  if (!isPlain(addition)) return "An addition is an object: { name, pages, list, head, before, after, data }.";
+  const name = String(addition.name ?? "");
+  if (!ADDITION_NAME.test(name)) return "Name the addition in lowercase-with-dashes, such as job-posting.";
+  for (const key of Object.keys(addition)) {
+    if (!["name", "pages", "list", "head", "before", "after", "data"].includes(key)) return `${name}: "${key}" is not part of an addition.`;
+  }
+  const kind = String(addition.pages ?? "");
+  if (!Object.hasOwn(PAGE_KINDS, kind)) return `${name}: pages is one of ${Object.keys(PAGE_KINDS).join(", ")}.`;
+  if (addition.list !== undefined && !(["list-page", "list"].includes(kind) && typeof addition.list === "string" && LIST_ID.test(addition.list))) {
+    return `${name}: list is the id of one list (list_page_lists or inspect_page_lists names them), and only for list-page or list.`;
+  }
+  if (!["head", "before", "after", "data"].some((key) => addition[key] !== undefined && addition[key] !== "")) return `${name}: add head, before, after or data.`;
+  for (const place of ["head", "before", "after"]) {
+    const html = addition[place];
+    if (html === undefined) continue;
+    if (typeof html !== "string" || html.length > ADDITION_HTML_MAX) return `${name}: ${place} is HTML of up to ${ADDITION_HTML_MAX} characters.`;
+    if (ACTIVE_MARKUP.test(html)) return `${name}: ${place} cannot hold a script, style, frame, embed, form, link or event handler. Behaviour is a site behaviour, styles go in styles.css, and another company's service is an integration.`;
+    if (place === "head" && !META_ONLY.test(html)) return `${name}: head holds only <meta> tags; data for search engines goes in data.`;
+    const problem = placesProblem(html, `${name}.${place}`, kind, { html: place !== "head" });
+    if (problem) return problem;
+  }
+  if (addition.data !== undefined) {
+    try { normalizeSearchData(addition.data, kind); } catch (error) { return `${name}: ${error.message}`; }
+  }
+  return "";
+}
+
+// The additions in the website's file that can be drawn: one that cannot is left out, never guessed at.
+export function parsePageAdditions(text) {
+  let file;
+  try { file = JSON.parse(String(text || "")); } catch { return []; }
+  const additions = Array.isArray(file?.additions) ? file.additions.slice(0, PAGE_ADDITIONS_MAX) : [];
+  return additions.filter((addition) => !pageAdditionProblem(addition));
+}
+
+// How a drawn page reads its values: page = { kind, list, values, listData, item }, values being its own (title, summary,
+// date, url, image, language, origin). listData and item are a list's page's list and page, for its blocks.
+function pageValues({ values = {}, listData = null, item = null } = {}) {
+  const origin = String(values.origin || "");
+  const absolute = (address) => {
+    const target = cleanTarget(address);
+    if (!target) return "";
+    try { const href = new URL(target, `${origin}/`).href; return /^https?:\/\//i.test(href) ? href : ""; } catch { return ""; }
+  };
+  const own = Object.fromEntries(PAGE_VALUES.map((key) => [key, String(values[key] ?? "").trim()]));
+  if (own.image) own.image = absolute(own.image);
+  const blocks = listData?.template?.blocks || [];
+  const content = item?.content || {};
+  const wordsOf = (block, value) => {
+    if (block.kind === "heading") return String(value);
+    if (block.kind === "text") return plainWriting(value);
+    if (block.kind === "image") return absolute(value?.src);
+    if (block.kind === "button") return absolute(value?.url);
+    if (block.kind === "link") return absolute(value);
+    if (block.kind === "choice") return (block.options || []).find((option) => option.id === value)?.label || "";
+    return "";
+  };
+  return (expression, { html = false } = {}) => {
+    const { form, key } = placeParts(expression);
+    if (!form) return html ? escape(own[key] || "") : own[key] || "";
+    const block = BLOCK_FORMS.includes(form) ? blocks.find((candidate) => candidate.key === key) : null;
+    const value = block ? content[key] : undefined;
+    if (!block || value === undefined || value === null || value === "") return "";
+    if (form === "html") return block.kind === "text" ? richText(value, { inline: block.inline === true }) : block.kind === "heading" ? escape(value) : "";
+    const words = wordsOf(block, value).trim();
+    const said = form === "date" ? writtenDate(words) : words;
+    return html ? escape(said) : said;
+  };
+}
+
+// One page's data: the addition's, with the page's own values in place, or null when the page leaves empty what its
+// kind requires.
+function filledData(data, valueOf) {
+  const fill = (value) => {
+    if (typeof value === "string") {
+      // Words of the addition's own around an empty value go with it ("{{block:city}} office"); values side by side with
+      // nothing between them keep the ones a page has ("{{html:description}}{{html:requirements}}").
+      let empty = false;
+      const out = value.replace(SEARCH_VALUE, (_, expression) => { const said = valueOf(expression); if (!said) empty = true; return said; }).trim();
+      const ownWords = value.replace(SEARCH_VALUE, "").trim();
+      return !out || (empty && ownWords) ? undefined : out;
+    }
+    if (Array.isArray(value)) { const out = value.map(fill).filter((entry) => entry !== undefined); return out.length ? out : undefined; }
+    if (isPlain(value)) {
+      const out = {};
+      for (const [key, entry] of Object.entries(value)) { const next = key === "@type" ? entry : fill(entry); if (next !== undefined) out[key] = next; }
+      return Object.keys(out).some((key) => key !== "@type") ? out : undefined;
+    }
+    return value;
+  };
+  const out = fill(data);
+  if (!out || typeof out["@type"] !== "string") return null;
+  const known = Object.hasOwn(SEARCH_DATA_KINDS, out["@type"]) ? SEARCH_DATA_KINDS[out["@type"]] : null;
+  if (known && !known.ok(out)) return null;
+  return { "@context": "https://schema.org", ...out };
+}
+
+// What the website's additions put on one drawn page: { head, before, after, data } (data a list of JSON-LD objects), or
+// null when none is for this page. Writing before and after the page's own content is each in its own
+// <div class="ww-page-addition" data-ww-addition="name">, for the website's styles.
+export function pageAdditions(additions, page) {
+  const mine = (Array.isArray(additions) ? additions : []).filter((addition) => addition.pages === page?.kind
+    && (!addition.list || addition.list === page?.list));
+  if (!mine.length) return null;
+  const valueOf = pageValues(page);
+  const written = (html) => String(html || "").replace(SEARCH_VALUE, (_, expression) => valueOf(expression, { html: true })).trim();
+  const out = { head: "", before: "", after: "", data: [] };
+  for (const addition of mine) {
+    out.head += written(addition.head);
+    for (const place of ["before", "after"]) {
+      const html = written(addition[place]);
+      if (html) out[place] += `<div class="ww-page-addition" data-ww-addition="${escape(addition.name)}">${html}</div>`;
+    }
+    const data = addition.data ? filledData(addition.data, valueOf) : null;
+    if (data) out.data.push(data);
+  }
+  return out;
 }

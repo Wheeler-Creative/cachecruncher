@@ -13,7 +13,7 @@
 // Nothing here names a club, a level, a price or a day: every word on the page comes from the copy or from WORDS.
 // docs/collections/event-pages.md.
 
-import { composeCollectionPage } from "./collection-pages-site.js";
+import { composeCollectionPage, pageAdditions } from "./collection-pages-site.js";
 import { richText } from "./collection-render.js";
 import { cleanTarget } from "./newsletter-blocks.js";
 import { LOOK_ID, drawLook, lookPlaces } from "./look-site.js";
@@ -304,7 +304,7 @@ export function parseEventPages(text) {
     seriesStart: when(event.seriesStart), featured: event.featured === true, uid: line(event.uid, 300), sequence: Number.isInteger(event.sequence) ? event.sequence : 0,
     updatedAt: when(event.updatedAt), tickets: cleanTickets(event.tickets), parts: cleanPartList(event.parts, parts), memberParts: event.memberParts === true,
     told: isObject(event.toldByParts) && typeof event.toldByParts.rest === "string" ? event.toldByParts.rest.slice(0, 10000) : null,
-    look: LOOK_ID.test(String(event.look || "")) ? event.look : ""
+    look: LOOK_ID.test(String(event.look || "")) ? event.look : "", page: cleanEventPage(event.page)
   })).filter((event) => event.id && event.title && event.startAt).sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt));
   for (const event of events) if (event.path && !byPath.has(event.path)) byPath.set(event.path, { kind: "event", id: event.id });
   // The website's own pages that events open (a copied event page, one the owner made): by address, the events whose link
@@ -951,12 +951,449 @@ export function withEventMap(response, event, { language = "en" } = {}) {
     .transform(response);
 }
 
+// ---- A page of the website's own as an event's page: its words, pictures and links as fields ----
+//
+// Owner, 2026-12-13: a copied event page could only be changed by asking the assistant, and a copy of its event opened
+// the first event's page ("I made a copy and it was not intuitive at all"). The page's content is read from the page
+// itself each time, never kept apart from it: every heading, paragraph and list line is a text, every picture a picture,
+// every address a link, in the order the page has them. What the owner changes is kept with the event
+// (`page.changes`, by the piece's own words, so a change follows its piece when the page around it changes), and put in
+// while the page is served. Nothing is written into the website's files, and a second event can show the same page with
+// changes of its own (`page.from`). The name and the day follow the event's details: wherever the page said the ones
+// it was written for (`page.madeFor`), it says the event's.
+//
+// Which pieces: what the build marked for editing (data-ww-edit, src/site-content-rules.js) is known by the mark's own
+// name, which stays the same whatever the piece says; every other heading, paragraph, list line and picture is known by
+// its own words or address (Roosevelt Library's wedding pages keep their day in a list the build did not mark). An
+// address is one piece wherever the page uses it. All of this happens after the website's own field values are in, so a piece reads here as its visitors
+// read it, and the platform reads the page without any event's content (the request header x-ww-event-content: off).
+export const PAGE_CONTENT_LIMITS = Object.freeze({ pieces: 160, text: 5000, changes: 160, address: 2000, total: 120000 });
+const PAGE_TEXT = new Set(["h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "blockquote", "figcaption", "dt", "dd"]);
+const PAGE_INLINE = new Set(["a", "strong", "b", "em", "i", "u", "br", "span", "small", "sup", "sub", "mark", "s", "abbr", "cite", "q", "wbr", "code", "time"]);
+const PAGE_SKIP = new Set(["header", "footer", "nav", "form", "script", "style", "noscript", "template", "svg", "iframe", "button", "select", "textarea", "video", "audio", "table", "head"]);
+const NAMED = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "–", mdash: "—", hellip: "…", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", copy: "©", reg: "®", trade: "™", eacute: "é", ntilde: "ñ" };
+const decoded = (text) => String(text).replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]{2,8});/gi, (all, name) => {
+  if (name[0] !== "#") return NAMED[name] ?? NAMED[name.toLowerCase()] ?? all;
+  const code = name[1].toLowerCase() === "x" ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+  try { return String.fromCodePoint(code); } catch { return all; }
+});
+// A piece's words as the owner reads them: one space between words, a line for each line break.
+const wordsOf = (raw) => decoded(raw).split("\n").map((part) => part.replace(/[\s  ]+/g, " ").trim()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+const wordsMarkup = (text) => escape(text).replace(/\n/g, "<br>");
+// 53 bits of a text, in letters and digits: a piece is known by its own words, picture or address.
+function fingerprint(text) {
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    a = Math.imul(a ^ code, 2654435761);
+    b = Math.imul(b ^ code, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+}
+const pictureOf = (src) => String(src || "").split(/[?#]/)[0];
+// What a visitor never sees, so it is nothing a block "still holds": its words and pictures are not counted.
+const PAGE_UNSEEN = new Set(["script", "style", "noscript", "template", "head", "title"]);
+// What a block holds besides the pieces the form lists: something a visitor sees that the owner did not take off.
+const PAGE_SOLID = new Set(["iframe", "video", "audio", "form", "table", "svg", "canvas", "object", "embed", "input", "button", "select", "textarea"]);
+const blank = (text) => !String(text).replace(/&nbsp;|&#160;|&#xa0;|&zwnj;|&#8203;|[\s\u00a0\u200b\ufeff]/gi, "");
+
+// One walk over the page, the same for reading and for changing, so both count its elements alike. Reading (no `put`)
+// returns what was found; changing calls put.text(element, key), put.picture(element, key), put.link(element, key) and
+// put.source(element, key) at each piece as it goes by, and takes out each element of found.gone (removalRoots) whole.
+// An element taken out still has its inner elements walked (workerd calls their handlers), so the count stays the same.
+// Reading also keeps the page's shape, for removalRoots: each element's parent, where it stands (inside the page's main
+// part or not), and what it holds that is not a piece: words of its own, a picture the form does not list, a video.
+async function walkPage(html, found = null, put = null) {
+  const reading = !put;
+  let index = -1, seenMain = false;
+  const stack = [], openText = [], openLinks = [], texts = [], pictures = [], links = [], sources = [];
+  const shape = { parents: [], inner: new Set(), outer: new Set(), words: new Set(), solid: new Set(), imgs: [] };
+  let waiting = [];
+  const rewriter = new HTMLRewriter().on("*", {
+    element(element) {
+      index += 1;
+      const at = index, tag = element.tagName.toLowerCase(), parent = stack[stack.length - 1];
+      const skip = Boolean(parent?.skip) || PAGE_SKIP.has(tag) || element.getAttribute("hidden") !== null
+        || /(?:^|\s)ww-event-map-box(?:\s|$)/.test(element.getAttribute("class") || "");
+      const main = Boolean(parent?.main) || tag === "main" || element.getAttribute("role") === "main";
+      if (main) seenMain = true;
+      const unseen = Boolean(parent?.unseen) || PAGE_UNSEEN.has(tag);
+      if (reading) {
+        shape.parents[at] = parent ? parent.at : -1;
+        if (parent?.main) shape.inner.add(at);
+        if (tag === "html" || tag === "body" || tag === "head") shape.outer.add(at);
+        if (!unseen && PAGE_SOLID.has(tag)) shape.solid.add(at);
+        if (!unseen && tag === "img") shape.imgs.push(at);
+      } else if (found.gone?.has(at)) element.remove();
+      const holder = openText[openText.length - 1];
+      // The build's mark on a piece it made editable: its name, and whether it is words or a picture.
+      const named = reading ? element.getAttribute("data-ww-edit") || "" : "";
+      const kind = named ? element.getAttribute("data-ww-kind") || "" : "";
+      const mark = /^[A-Za-z0-9_.-]{1,160}$/.test(named) ? named : "";
+      if (tag === "img") {
+        if (holder) holder.nested = true;
+        if (reading) {
+          const src = element.getAttribute("src") || element.getAttribute("data-src") || "";
+          if (!skip && src && !src.startsWith("data:")) pictures.push({ at, main, src, alt: decoded(element.getAttribute("alt") || ""), sources: waiting,
+            mark: kind === "image" ? mark : "", shape: element.getAttribute("data-ww-shape") || "" });
+          waiting = [];
+        } else if (found.pictureAt.has(at)) put.picture(element, found.pictureAt.get(at));
+        return;
+      }
+      if (tag === "source" && parent?.tag === "picture") {
+        if (reading) waiting.push(at); else if (found.sourceAt.has(at)) put.source(element, found.sourceAt.get(at));
+        return;
+      }
+      if (tag === "picture") waiting = [];
+      if (tag === "br" && holder) holder.raw += "\n";
+      let link = null, text = null;
+      if (tag === "a") {
+        const href = element.getAttribute("href") || "";
+        if (reading) {
+          if (!skip && href && !href.startsWith("#") && !/^javascript:/i.test(href)) { link = { at, main, href, raw: "" }; }
+        } else if (found.linkAt.has(at)) put.link(element, found.linkAt.get(at));
+      }
+      if (holder && tag === "a") holder.rich = true;
+      if (holder && !PAGE_INLINE.has(tag)) holder.nested = true;
+      const words = mark && (kind === "text" || kind === "multiline") ? mark : "";
+      if (!reading) { if (found.textAt.has(at)) put.text(element, found.textAt.get(at)); }
+      else if (!skip && (words || PAGE_TEXT.has(tag) || (tag === "a" && !holder))) {
+        if (holder) holder.nested = true;
+        text = { at, main, tag, raw: "", nested: false, rich: false, mark: words };
+      }
+      // An element with no end (a line break, a picture) is not something others sit inside.
+      try {
+        element.onEndTag(() => {
+          stack.pop();
+          if (text) { openText.pop(); texts.push(text); }
+          if (link) { openLinks.pop(); links.push(link); }
+        });
+      } catch { return; }
+      stack.push({ tag, skip, main, at, unseen });
+      if (text) openText.push(text);
+      if (link) openLinks.push(link);
+    },
+    text(chunk) {
+      if (!reading || !chunk.text) return;
+      const inside = stack[stack.length - 1];
+      if (inside && !inside.unseen && !blank(chunk.text)) shape.words.add(inside.at);
+      if (openText.length) openText[openText.length - 1].raw += chunk.text;
+      for (const link of openLinks) link.raw += chunk.text;
+    }
+  });
+  const out = await rewriter.transform(new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } })).text();
+  return reading ? { seenMain, texts, pictures, links, shape: { ...shape, count: index + 1 } } : out;
+}
+
+// The elements to take out for the pieces an owner took off the page (`off`: their keys): each piece, or the outermost
+// block around it that holds nothing else. So a picture goes with the link and the frame around it, a button with its
+// row, and a block of text goes whole once every line of it is gone, leaving no empty box where it stood. A block that
+// still holds anything a visitor sees (other words, a piece still shown, a picture the form does not list, a video, a
+// form) stays, and only the piece leaves it. Never the page's main part itself, nor anything outside it.
+function removalRoots(found, off) {
+  const gone = new Set();
+  if (!off.size || !found.shape) return gone;
+  const { parents, inner, outer, words, solid, imgs, count } = found.shape;
+  const GONE = 1, KEPT = 2;
+  const holds = new Uint8Array(count);
+  for (const [at, key] of found.textAt) holds[at] |= off.has(key) ? GONE : KEPT;
+  for (const [at, key] of found.pictureAt) holds[at] |= off.has(key) ? GONE : KEPT;
+  for (const at of imgs) if (!found.pictureAt.has(at)) holds[at] |= KEPT;
+  for (const at of solid) holds[at] |= KEPT;
+  // Words of an element's own count unless they are a listed piece's words (the piece answers for those).
+  for (const at of words) {
+    let up = at;
+    while (up >= 0 && !found.textAt.has(up)) up = parents[up];
+    if (up < 0) holds[at] |= KEPT;
+  }
+  for (let at = count - 1; at > 0; at -= 1) if (parents[at] >= 0) holds[parents[at]] |= holds[at];
+  const may = (at) => (found.seenMain ? inner.has(at) : !outer.has(at));
+  const empties = (at) => at >= 0 && holds[at] === GONE && may(at);
+  for (let at = 0; at < count; at += 1) if (empties(at) && !empties(parents[at])) gone.add(at);
+  return gone;
+}
+
+// What a page holds, in its own order: [{ key, kind: "text" | "picture" | "link", ... }].
+//   text: { tag, text, link? (its words hold a link, which a change to them takes away) }
+//   picture: { src, alt, count }   link: { href, label, count }
+// A picture or an address that is on the page more than once is one piece: changing it changes each.
+export async function readPageContent(html) {
+  const read = await walkPage(String(html || ""));
+  const inPage = (entry) => (read.seenMain ? entry.main : true);
+  const textAt = new Map(), pictureAt = new Map(), linkAt = new Map(), sourceAt = new Map();
+  const pieces = [], seen = new Map(), byKey = new Map();
+  for (const text of read.texts.filter(inPage)) {
+    const words = wordsOf(text.raw);
+    if (text.nested || !words || words.length > PAGE_CONTENT_LIMITS.text || (text.mark && seen.has(text.mark))) continue;
+    let key = `e:${text.mark}`;
+    if (!text.mark) {
+      const base = `t${fingerprint(words)}`;
+      const count = (seen.get(base) || 0) + 1;
+      seen.set(base, count);
+      key = count > 1 ? `${base}-${count}` : base;
+    } else seen.set(text.mark, 1);
+    textAt.set(text.at, key);
+    pieces.push({ at: text.at, key, kind: "text", tag: text.tag === "a" ? "button" : text.tag, text: words, ...(text.rich ? { link: true } : {}) });
+  }
+  for (const picture of read.pictures.filter(inPage)) {
+    const key = picture.mark ? `i:${picture.mark}` : `p${fingerprint(pictureOf(picture.src))}`;
+    pictureAt.set(picture.at, key);
+    for (const source of picture.sources) sourceAt.set(source, key);
+    const known = byKey.get(key);
+    if (known) { known.count += 1; continue; }
+    const piece = { at: picture.at, key, kind: "picture", src: picture.src, alt: picture.alt.slice(0, 300), count: 1, ...(["portrait", "landscape", "square"].includes(picture.shape) ? { shape: picture.shape } : {}) };
+    byKey.set(key, piece); pieces.push(piece);
+  }
+  for (const link of read.links.filter(inPage)) {
+    const key = `l${fingerprint(link.href)}`;
+    linkAt.set(link.at, key);
+    const label = wordsOf(link.raw).replace(/\n/g, " ").slice(0, 120);
+    const known = byKey.get(key);
+    if (known) { known.count += 1; if (!known.label && label) known.label = label; continue; }
+    const piece = { at: link.at, key, kind: "link", href: link.href.slice(0, PAGE_CONTENT_LIMITS.address), label, count: 1 };
+    byKey.set(key, piece); pieces.push(piece);
+  }
+  pieces.sort((a, b) => a.at - b.at);
+  const kept = pieces.slice(0, PAGE_CONTENT_LIMITS.pieces).map(({ at: _at, ...piece }) => piece);
+  return { pieces: kept, more: pieces.length > kept.length, found: { textAt, pictureAt, linkAt, sourceAt, shape: read.shape, seenMain: read.seenMain } };
+}
+
+// The day as pages write it, most words first, so "Thursday, April 1, 2027" is found whole before "April 1" inside it.
+const DAY_FORMS = [
+  { weekday: "long", month: "long", day: "numeric", year: "numeric" }, { weekday: "long", month: "long", day: "numeric" },
+  { weekday: "short", month: "short", day: "numeric", year: "numeric" }, { weekday: "short", month: "short", day: "numeric" },
+  { month: "long", day: "numeric", year: "numeric" }, { month: "short", day: "numeric", year: "numeric" },
+  { month: "numeric", day: "numeric", year: "numeric" }, { month: "2-digit", day: "2-digit", year: "numeric" },
+  { month: "long", day: "numeric" }, { month: "short", day: "numeric" }
+];
+const TITLE_BREAK = /\s*[:|–—]\s+|\s+-\s+/;
+const sameWords = (a, b) => a.replace(/\s+/g, " ").trim().toLowerCase() === b.replace(/\s+/g, " ").trim().toLowerCase();
+const casedLike = (model, text) => (model && model === model.toUpperCase() && model !== model.toLowerCase() ? text.toUpperCase() : text);
+const detailsOf = (value) => (isObject(value) && line(value.title, 200) && when(value.startAt)
+  ? { title: line(value.title, 200), startAt: when(value.startAt), ...(when(value.endAt) ? { endAt: when(value.endAt) } : {}), allDay: value.allDay === true, timeZone: line(value.timeZone, 100) || "UTC" } : null);
+// An hour as pages write it ("6:00 PM", "6 pm", "6:30p.m."), to be found, and the new one written the way the old one was.
+const clockOf = (event, instant) => {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: event.timeZone, hour: "numeric", minute: "2-digit", hour12: true }).formatToParts(new Date(instant));
+  const read = (type) => parts.find((part) => part.type === type)?.value || "";
+  return { hour: read("hour"), minute: read("minute"), half: read("dayPeriod").toLowerCase() };
+};
+const clockPattern = (clock) => `(?<![\\d:])${clock.hour}${clock.minute === "00" ? "(?::00)?" : `:${clock.minute}`}(\\s?)(${clock.half[0]}\\.?m\\.?)(?![\\p{L}])`;
+const clockLike = (found, space, half, clock) => {
+  const marks = half.includes(".") ? `${clock.half[0]}.m.` : clock.half;
+  return `${clock.hour}${found.includes(":") || clock.minute !== "00" ? `:${clock.minute}` : ""}${space}${half === half.toUpperCase() ? marks.toUpperCase() : marks}`;
+};
+// The texts that follow the event's details: { key: { text, follows: "title" | "date" } }. `before` is what the page was
+// written for, `now` the event as it is; a piece says the new name where it said the old one, whole or as the two lines
+// a title with a colon or a dash is often set in, and the new day wherever it wrote the old one out.
+// all: every piece that says the name, the day or the hour is named, with its own words while nothing has changed (the
+// events form says which of its fields follow the Details before anything is renamed).
+export function detailTexts(pieces, before, now, language = "en", { all = false } = {}) {
+  const was = detailsOf(before), is = detailsOf(now), out = {};
+  if (!was || !is) return out;
+  const texts = pieces.filter((piece) => piece.kind === "text");
+  const renamed = !sameWords(was.title, is.title);
+  if (renamed || all) {
+    const top = texts.slice(0, 12);
+    const whole = top.filter((piece) => sameWords(piece.text, was.title));
+    for (const piece of whole) out[piece.key] = { text: renamed ? casedLike(piece.text, is.title) : piece.text, follows: "title" };
+    const cut = was.title.match(TITLE_BREAK);
+    if (!whole.length && cut) {
+      const first = was.title.slice(0, cut.index), second = was.title.slice(cut.index + cut[0].length);
+      const lead = top.findIndex((piece) => sameWords(piece.text, first));
+      const next = lead < 0 ? null : top.slice(lead + 1, lead + 4).find((piece) => sameWords(piece.text, second));
+      if (next) {
+        const again = is.title.match(TITLE_BREAK);
+        out[top[lead].key] = { text: !renamed ? top[lead].text : casedLike(top[lead].text, again ? is.title.slice(0, again.index) : is.title), follows: "title" };
+        out[next.key] = { text: !renamed ? next.text : again ? casedLike(next.text, is.title.slice(again.index + again[0].length)) : "", follows: "title" };
+      }
+    }
+  }
+  const zoneOf = (event) => (event.allDay ? "UTC" : event.timeZone);
+  const dayOf = (event, tongue, form) => format(tongue, { timeZone: zoneOf(event), ...form }, event.startAt);
+  // The day, wherever the page wrote the old one out, and the hour beside it: a piece that says the day says when, so
+  // its hours are the event's (the start, and the end when both have one). Hours anywhere else are left alone: a
+  // schedule's "Doors at 6:00 PM" is not the event's start to move.
+  const forms = [];
+  for (const tongue of [...new Set([language, "en"])]) {
+    for (const form of DAY_FORMS) {
+      const old = dayOf(was, tongue, form);
+      const pattern = old.split(/,?\s+/).map((part) => (/^\d{1,2}$/.test(part) ? `${part}(?:st|nd|rd|th)?` : `${part.replace(/[.*+?^${}()|[\]\\\/]/g, "\\$&")}\\.?`)).join(",?\\s+");
+      forms.push({ pattern, to: dayOf(is, tongue, form) });
+    }
+  }
+  const finder = new RegExp(forms.map((form, n) => `(?<f${n}>(?<![\\p{L}\\d])${form.pattern}(?![\\p{L}\\d]))`).join("|"), "giu");
+  const dayChanged = dayOf(was, "en", DAY_FORMS[0]) !== dayOf(is, "en", DAY_FORMS[0]);
+  const clocks = [];
+  if (!was.allDay && !is.allDay) {
+    const pair = (before, after) => { const old = clockOf(was, before), next = clockOf(is, after); if (JSON.stringify(old) !== JSON.stringify(next)) clocks.push({ pattern: clockPattern(old), next }); };
+    pair(was.startAt, is.startAt);
+    if (was.endAt && is.endAt) pair(was.endAt, is.endAt);
+  }
+  const hours = clocks.length ? new RegExp(clocks.map((clock, n) => `(?<c${n}>${clock.pattern})`).join("|"), "giu") : null;
+  // A line that is nothing but an hour or two ("4:00 PM", "4:00 PM – 10:00 PM"), right under the line that says the day.
+  const onlyHours = (text) => /\d/.test(text) && !text.replace(/\d{1,2}(?::\d{2})?\s?[ap]\.?m\.?/gi, "").replace(/\bto\b|[\s–—\-|,/]/gi, "");
+  const sayHours = (text) => text.replace(hours, (...args) => {
+    const groups = args[args.length - 1];
+    const hit = clocks.findIndex((_clock, n) => groups[`c${n}`] !== undefined);
+    if (hit < 0) return args[0];
+    // Each hour's own groups follow its named one: the space before AM or PM, and AM or PM as written.
+    const at = 1 + hit * 3;
+    return clockLike(args[0], args[at + 1] || "", args[at + 2] || "", clocks[hit].next);
+  });
+  if (dayChanged || hours || all) {
+    let dayAt = -9;
+    for (const [index, piece] of texts.entries()) {
+      if (out[piece.key]) continue;
+      finder.lastIndex = 0;
+      if (!finder.test(piece.text)) {
+        if (index - dayAt <= 2 && onlyHours(piece.text) && !was.allDay && !is.allDay) { const said = hours ? sayHours(piece.text) : piece.text; if (said !== piece.text || all) out[piece.key] = { text: said, follows: "date" }; }
+        continue;
+      }
+      dayAt = index;
+      finder.lastIndex = 0;
+      let text = !dayChanged ? piece.text : piece.text.replace(finder, (...args) => {
+        const groups = args[args.length - 1];
+        const hit = forms.findIndex((_form, n) => groups[`f${n}`] !== undefined);
+        return hit < 0 ? args[0] : casedLike(args[0], forms[hit].to);
+      });
+      if (hours) text = sayHours(text);
+      if (text !== piece.text || all) out[piece.key] = { text, follows: "date" };
+    }
+  }
+  return out;
+}
+
+// Whether a page is this event's own: its main heading (the first h1, else its first heading, else its first words) says
+// the event's name, whole or the first of the two lines a title is set in. An event can also link to a page that is not
+// about it (the home page, a Dining page): such a page is never changed from an event, nor renamed with one.
+export function pageSaysName(pieces, title) {
+  const texts = (pieces || []).filter((piece) => piece.kind === "text");
+  const lead = texts.find((piece) => piece.tag === "h1") || texts.find((piece) => /^h[2-6]$/.test(piece.tag)) || texts[0];
+  const name = line(title, 200);
+  if (!lead || !name) return false;
+  const cut = name.match(TITLE_BREAK);
+  return sameWords(lead.text, name) || Boolean(cut && sameWords(lead.text, name.slice(0, cut.index)));
+}
+
+// An owner's changes, cleaned: { key: text | { src, alt? } | { off: true } | { href } }. A text of "" takes its piece off
+// the page, and so does { off: true } for a picture (owner, 2026-12-13: "allow section to be deleted (not added) just
+// deleted in case a copy is mostly good but has more than is needed"). Nothing is added to a page this way.
+export function cleanPageChanges(value) {
+  const out = {};
+  let size = 0;
+  for (const [key, change] of Object.entries(isObject(value) ? value : {}).slice(0, PAGE_CONTENT_LIMITS.changes)) {
+    if (!/^(?:[tpl][0-9a-z]{1,14}(?:-\d{1,3})?|[ei]:[A-Za-z0-9_.-]{1,160})$/.test(key)) continue;
+    let clean = null;
+    if ((key[0] === "t" || key[0] === "e") && typeof change === "string") clean = change.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim().slice(0, PAGE_CONTENT_LIMITS.text);
+    else if ((key[0] === "p" || key[0] === "i") && isObject(change) && change.off === true) clean = { off: true };
+    else if ((key[0] === "p" || key[0] === "i") && isObject(change) && linkable(change.src)) clean = { src: linkable(change.src), ...(typeof change.alt === "string" ? { alt: line(change.alt, 300) } : {}) };
+    else if (key[0] === "l" && isObject(change) && /^(?:\/(?!\/)|https:\/\/|mailto:|tel:)/.test(String(change.href || "")) && !/[\s<>"`\\]/.test(String(change.href))) clean = { href: String(change.href).slice(0, PAGE_CONTENT_LIMITS.address) };
+    if (clean === null) continue;
+    size += JSON.stringify(clean).length;
+    if (size > PAGE_CONTENT_LIMITS.total) break;
+    out[key] = clean;
+  }
+  return out;
+}
+// An event's page content as the published copy and the form carry it, or null when it has none.
+export function cleanEventPage(value) {
+  if (!isObject(value)) return null;
+  const from = PAGE_PATH.test(String(value.from || "")) && !String(value.from).startsWith("/_") ? value.from : "";
+  const changes = cleanPageChanges(value.changes);
+  const madeFor = detailsOf(value.madeFor);
+  if (!from && !Object.keys(changes).length && !madeFor) return null;
+  return { ...(from ? { from } : {}), ...(Object.keys(changes).length ? { changes } : {}), ...(madeFor ? { madeFor } : {}) };
+}
+
+// The page with an event's content in it. page: { changes, madeFor }; event: the event as it is (its name and day);
+// mark: each piece names its field (data-ww-field="page:<key>"), for the events form's preview. Returns the page and
+// its pieces as they now read: each with `value` (what it shows) and, when it follows the details, `follows`.
+// own(pieces): asked once the page is read; false leaves the page as it is (it is not this event's own).
+export async function withPageContent(html, { page = null, event = null, language = "en", mark = false, own = null } = {}) {
+  const read = await readPageContent(html);
+  if (own && !own(read.pieces)) return { html: String(html || ""), pieces: [], more: false, own: false };
+  const changes = cleanPageChanges(page?.changes);
+  const follow = detailTexts(read.pieces, page?.madeFor, event, language, { all: mark });
+  const shown = new Map();
+  for (const piece of read.pieces) {
+    const change = changes[piece.key];
+    if (piece.kind === "text") {
+      const own = typeof change === "string" && change !== piece.text;
+      shown.set(piece.key, { ...piece, value: own ? change : follow[piece.key]?.text ?? piece.text, ...(own ? { changed: true, ...(change ? {} : { removed: true }) } : follow[piece.key] ? { follows: follow[piece.key].follows } : {}) });
+    } else if (piece.kind === "picture") {
+      const own = change?.src && change.src !== piece.src;
+      shown.set(piece.key, change?.off ? { ...piece, value: "", changed: true, removed: true }
+        : { ...piece, value: own ? change.src : piece.src, ...(own ? { changed: true, alt: change.alt ?? piece.alt } : {}) });
+    } else {
+      const own = change?.href && change.href !== piece.href;
+      shown.set(piece.key, { ...piece, value: own ? change.href : piece.href, ...(own ? { changed: true } : {}) });
+    }
+  }
+  const pieces = [...shown.values()];
+  // What the page has to be rewritten for: a piece its owner changed, or one that follows the Details and says them anew.
+  const differs = (piece) => Boolean(piece.changed || (piece.follows && piece.value !== piece.text));
+  if (!mark && !pieces.some(differs)) return { html: String(html || ""), pieces, more: read.more };
+  const field = (element, key) => { if (mark) element.setAttribute("data-ww-field", `page:${key}`); };
+  // What is off the page goes with the block that held only it (removalRoots): a piece the owner took off, and words
+  // with nothing left to say (the second line of a name that now has one line).
+  const off = new Set(pieces.filter((piece) => piece.removed || (piece.kind === "text" && differs(piece) && !piece.value)).map((piece) => piece.key));
+  const gone = removalRoots(read.found, off);
+  const out = await walkPage(String(html || ""), { ...read.found, gone }, {
+    text(element, key) {
+      const piece = shown.get(key);
+      if (!piece) return;
+      // A piece off the page is gone already, with its block (the form still lists it, to put it back).
+      if (off.has(key)) return;
+      if (differs(piece)) element.setInnerContent(wordsMarkup(piece.value), { html: true });
+      field(element, key);
+    },
+    picture(element, key) {
+      const piece = shown.get(key);
+      if (!piece || off.has(key)) return;
+      if (piece.changed) {
+        element.setAttribute("src", piece.value);
+        for (const name of ["srcset", "sizes", "data-src", "data-srcset", "data-image", "width", "height"]) element.removeAttribute(name);
+        if (piece.alt !== undefined) element.setAttribute("alt", piece.alt);
+      }
+      field(element, key);
+    },
+    source(element, key) { if (shown.get(key)?.changed) element.remove(); },
+    link(element, key) { const piece = shown.get(key); if (piece?.changed) element.setAttribute("href", piece.value); }
+  });
+  return { html: out, pieces, more: read.more };
+}
+const hasPageContent = (event) => Boolean(event?.page && (event.page.changes || event.page.madeFor));
+
+// A page of the website's own with its event's content: the page one event opens (its link, or a copied page at its
+// address), or the page an event borrows, which the response names (x-ww-event-content, set by borrowedPage below). Run
+// last, after the website's own field values are in (src/site-content-worker.js). Left alone: a page several events open
+// (each would say something else), and one no event changed.
+export const PAGE_CONTENT_HEADER = "x-ww-event-content";
+export async function eventPageContent(response, pages, url, { language = "en" } = {}) {
+  const borrowed = response.headers.get(PAGE_CONTENT_HEADER);
+  if (response.status !== 200 || !(response.headers.get("content-type") || "").includes("text/html") || (!borrowed && response.headers.get("x-ww-event-page"))) return response;
+  const linked = borrowed ? pages.events.filter((event) => event.id === borrowed) : eventsOfPage(pages, url);
+  const headers = new Headers(response.headers);
+  for (const name of ["content-length", "etag", PAGE_CONTENT_HEADER]) headers.delete(name);
+  if (linked.length !== 1 || !hasPageContent(linked[0])) return borrowed ? new Response(response.body, { status: 200, headers }) : response;
+  // The page it borrows, or a page whose main heading says its name: never a page that is about something else and
+  // only linked from the event (an event's own address is its link's page whenever that is a page of the website, so
+  // the address alone does not say whose page it is).
+  const event = linked[0];
+  const own = borrowed ? null : (pieces) => pageSaysName(pieces, event.page.madeFor?.title || event.title);
+  const { html } = await withPageContent(await response.text(), { page: event.page, event, language, own });
+  return new Response(html, { status: 200, headers });
+}
+
 // Serves an event's page, a series' page or one of their calendar files at its address, or null for any other request
 // so the website answers it. shell(path) is the website's own page at path: one the website has there itself (a copied
 // event page) keeps winning; otherwise the home page lends its header, footer and styles.
 // looks(): the website's published looks (a Map, public/look-site.js parseLooks), read only when the page names one.
 // onLookFault(info): told when a page's look is missing or could not be drawn; the page is then the standard one.
-export async function serveEventPage(request, pages, { shell, language = "en", now = Date.now(), looks = null, onLookFault = null } = {}) {
+// additions answers the website's page additions (parsePageAdditions), read only for a page that is drawn here.
+export async function serveEventPage(request, pages, { shell, language = "en", now = Date.now(), looks = null, onLookFault = null, additions = null } = {}) {
   if (!["GET", "HEAD"].includes(request.method)) return null;
   const url = new URL(request.url);
   const route = eventPageRoute(url.pathname, pages);
@@ -987,6 +1424,13 @@ export async function serveEventPage(request, pages, { shell, language = "en", n
   // (x-ww-managed-event, scripts/scaffold-site-build.mjs): that is not a page the website has.
   if (own?.ok && (own.headers.get("content-type") || "").includes("text/html") && !own.headers.get("x-ww-managed-event")) return own;
   await own?.body?.cancel?.();
+  // An event that shows a page of the website's own as its page (a copy of the event that page was made for): that
+  // page, with this event's name, day and changes, at this event's address. Without that page, the event page below.
+  const shown = route.kind === "event" ? pages.events.find((entry) => entry.id === route.id) : null;
+  if (shown?.page?.from && shell) {
+    const lent = await borrowedPage(request, pages, route, shown, { shell, language, now, url });
+    if (lent) return lent;
+  }
   const lookId = route.kind === "series" ? pages.series[route.id]?.look : pages.events.find((entry) => entry.id === route.id)?.look;
   let look = null;
   if (lookId) {
@@ -1001,7 +1445,9 @@ export async function serveEventPage(request, pages, { shell, language = "en", n
   const head = fragment.head + shareTags({ title: fragment.linkTitle, summary: fragment.summary, image, canonical, siteName: pages.siteName });
   const home = shell ? await Promise.resolve().then(() => shell("/")).catch(() => null) : null;
   if (home?.ok && (home.headers.get("content-type") || "").includes("text/html")) {
-    const composed = composeCollectionPage(withoutShareTags(home, !image), { head, body: fragment.body }, { title: fragment.title, summary: fragment.summary, origin: url.origin, canonical, schema: fragment.schema });
+    const added = pageAdditions(await Promise.resolve().then(() => additions?.()).catch(() => null), { kind: "event", values: { title: fragment.title,
+      summary: fragment.summary, date: String(fragment.schema?.startDate || ""), url: canonical, image, language, origin: url.origin } });
+    const composed = composeCollectionPage(withoutShareTags(home, !image), { head, body: fragment.body }, { title: fragment.title, summary: fragment.summary, origin: url.origin, canonical, schema: fragment.schema, additions: added });
     composed.headers.set("x-ww-event-page", route.kind);
     composed.headers.set("x-ww-event-looks", String(EVENT_LOOKS_VERSION));
     return request.method === "HEAD" ? new Response(null, composed) : composed;
@@ -1012,6 +1458,45 @@ export async function serveEventPage(request, pages, { shell, language = "en", n
     + `<title>${escape(fragment.title)}</title><meta name="description" content="${escape(fragment.summary)}">${head}${schema}`
     + `<style>body.ww-event-plain{margin:0;font-family:system-ui,sans-serif;color:#1f2328;background:#fff}</style></head><body class="ww-event-plain"><main>${fragment.body}</main></body></html>`;
   return new Response(request.method === "HEAD" ? null : page, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "x-ww-event-page": route.kind, "x-ww-event-looks": String(EVENT_LOOKS_VERSION) } });
+}
+
+// The website's page an event borrows (page.from), as this event's own: its words and pictures with the event's changes,
+// its name and day the event's, and everything a search engine or a texted link reads about this event and its address.
+async function borrowedPage(request, pages, route, event, { shell, language, now, url }) {
+  const base = await Promise.resolve().then(() => shell(event.page.from)).catch(() => null);
+  if (!base?.ok || !(base.headers.get("content-type") || "").includes("text/html") || base.headers.get("x-ww-managed-event") || base.headers.get("x-ww-event-page")) {
+    await base?.body?.cancel?.();
+    return null;
+  }
+  const fragment = renderEventFragment(pages, route, { language, now, origin: url.origin });
+  if (!fragment) { await base.body?.cancel?.(); return null; }
+  const canonical = `${url.origin}${route.path}`;
+  const image = fragment.image ? sharedPicture(fragment.image, url.origin) : "";
+  const schema = fragment.schema ? `<script type="application/ld+json">${JSON.stringify(fragment.schema).replace(/</g, "\\u003c")}</script>` : "";
+  // Its content goes in last, with the website's own field values already in (eventPageContent, by this header).
+  const page = new Response(base.body, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "x-ww-event-page": "event", [PAGE_CONTENT_HEADER]: event.id } });
+  // The title as the website writes its titles ("Name | Hall"): this event's name where the page's own title has the
+  // name it was written for, else this event's name alone.
+  const was = event.page.madeFor?.title || "";
+  let described = false, titled = "";
+  const headed = new HTMLRewriter()
+    .on("title", { text(chunk) {
+      titled += chunk.text;
+      if (!chunk.lastInTextNode) { chunk.remove(); return; }
+      const said = decoded(titled);
+      const at = was ? said.toLowerCase().indexOf(was.toLowerCase()) : -1;
+      chunk.replace(at < 0 ? fragment.title : `${said.slice(0, at)}${event.title}${said.slice(at + was.length)}`);
+    } })
+    .on('meta[name="description"]', { element(element) { described = true; element.setAttribute("content", fragment.summary); } })
+    .on("head", { element(element) {
+      element.onEndTag((end) => {
+        end.before((described ? "" : `<meta name="description" content="${escape(fragment.summary)}">`)
+          + shareTags({ title: fragment.linkTitle, summary: fragment.summary, image, canonical, siteName: pages.siteName }) + schema, { html: true });
+      });
+    } })
+    .transform(withoutShareTags(page, !image));
+  const mapped = event.mapUrl ? withEventMap(headed, event, { language }) : headed;
+  return request.method === "HEAD" ? new Response(null, mapped) : mapped;
 }
 
 // The addresses of the event pages a website serves, for its sitemap.

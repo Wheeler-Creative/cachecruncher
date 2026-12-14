@@ -9,7 +9,7 @@
 //
 // Shared by the platform (which publishes the snapshot) and every website's Worker (which draws from it).
 
-import { composeCollectionPage } from "./collection-pages-site.js";
+import { composeCollectionPage, pageAdditions } from "./collection-pages-site.js";
 
 // 1: the page and its menu button. 2: the page's own search title and description (page.title, page.description),
 // so the menu's one word is not the title search results show. 3: a Get tickets link on an item that sells tickets
@@ -18,10 +18,13 @@ import { composeCollectionPage } from "./collection-pages-site.js";
 // a repeating event as one entry, and the highlighted events under the events menu button (docs/collections/event-pages.md).
 // 6: an item whose every kind of ticket is for members links to the account page ("Members: sign in to reply"), not to
 // the public booking page, which has nothing for it. 7: a map on the event's page, when the owner turned it on
-// (event-page-site.js mapEmbed).
+// (event-page-site.js mapEmbed). 8: a page of the website's own as an event's page: what its owner changed on it, the
+// event's name and day where it wrote them, and a copy of the event showing it at its own address (eventPageContent).
+// 9: a piece its owner took off such a page goes with the block that held only it, and a picture can be taken off
+// (event-page-site.js removalRoots).
 // A website's Worker that answers with a lower x-ww-dated is brought up to date through the site runtime upgrade,
 // never through an edit.
-export const DATED_RENDER_VERSION = 7;
+export const DATED_RENDER_VERSION = 9;
 
 const escape = (text) => String(text ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const PATH = /^\/[a-z0-9]+(?:-[a-z0-9]+)*\/$/;
@@ -314,7 +317,8 @@ export function headerHasMenuPlace(html, path, { button = false } = {}) {
 // Serves the dated items page at the address the owner chose, or null for any other request so the website
 // answers it. shell(path) is the website's own page at path, which lends its header, footer and styles; a website
 // that has a page of its own at that address keeps it (it was built with the list on it).
-export async function serveDatedPage(request, snapshot, { shell, language = "en", now = Date.now() } = {}) {
+// additions answers the website's page additions (parsePageAdditions), read only for a page that is drawn here.
+export async function serveDatedPage(request, snapshot, { shell, language = "en", now = Date.now(), additions = null } = {}) {
   const page = snapshot?.enabled ? snapshot.page : null;
   if (!page || !["GET", "HEAD"].includes(request.method)) return null;
   const url = new URL(request.url);
@@ -337,7 +341,9 @@ export async function serveDatedPage(request, snapshot, { shell, language = "en"
   }
   const fragment = renderDatedFragment(snapshot, { language, now, comingUp });
   if (home?.ok && (home.headers.get("content-type") || "").includes("text/html")) {
-    const composed = composeCollectionPage(home, fragment, { title: page.title || page.label, summary: page.description || "", origin: url.origin, canonical: `${url.origin}${page.path}` });
+    const added = pageAdditions(await Promise.resolve().then(() => additions?.()).catch(() => null), { kind: "events", values: { title: page.title || page.label,
+      summary: page.description || "", url: `${url.origin}${page.path}`, language, origin: url.origin } });
+    const composed = composeCollectionPage(home, fragment, { title: page.title || page.label, summary: page.description || "", origin: url.origin, canonical: `${url.origin}${page.path}`, additions: added });
     composed.headers.set("x-ww-dated-page", "1");
     return request.method === "HEAD" ? new Response(null, composed) : composed;
   }

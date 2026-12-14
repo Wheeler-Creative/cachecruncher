@@ -19,8 +19,8 @@
 // (own): the list knows it, links to it and shows it on cards, and this Worker leaves its address to the website. A
 // list page shows only the pages the website's own list page showed (unlisted pages are left out).
 
-import { SEARCH_TITLE_MAX, leadingClause, renderItemFragment, renderListFragment, renderStandalonePage, renderStencilCards, renderStencilItem, renderStencilList } from "./collection-render.js";
-export { COLLECTIONS_RENDER_VERSION } from "./collection-render.js";
+import { SEARCH_TITLE_MAX, firstImage, leadingClause, pageAdditions, renderItemFragment, renderListFragment, renderStandalonePage, renderStencilCards, renderStencilItem, renderStencilList } from "./collection-render.js";
+export { COLLECTIONS_RENDER_VERSION, PAGE_ADDITIONS_PATH, pageAdditions, parsePageAdditions } from "./collection-render.js";
 
 const escape = (text) => String(text ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const LIST_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -113,6 +113,9 @@ export function collectionRoute(pathname, index) {
 }
 
 const SWITCHES = 'a[hreflang], a[class*="lang"], [class*="lang"] a, [id*="lang"] a';
+// The kinds of search data that make a page an article where it is shared (og:type).
+const ARTICLES = /^(?:BlogPosting|Article|NewsArticle)$/;
+const ldJson = (data) => `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, "\\u003c")}</script>`;
 
 // The website's own page with its main content replaced: its header, footer, fonts and colours stay. keepMain keeps
 // the page's own <main> (a stencil of the website's design is its content). alternates are the page in each language
@@ -124,8 +127,15 @@ const SWITCHES = 'a[hreflang], a[class*="lang"], [class*="lang"] a, [id*="lang"]
 // (" | Studio"), the new title takes its place and the other words stay. The <title> alone, when that is longer than
 // search results show, says the title's own first clause instead (leadingClause), and drops the other words if they
 // make it too long again; the page's heading and its share card keep the whole title.
+// additions are the website's own for this page (pageAdditions): their head, writing before and after the page's
+// content, and data for search engines. Data of the same kind as the platform's own schema stands in for it.
 export function composeCollectionPage(shell, fragment, { title = "", summary = "", origin, canonical = "", image = "", schema = null,
-  keepMain = false, ownHead = false, lentTitle = "", alternates = null, index = null, language = "", homes = null } = {}) {
+  keepMain = false, ownHead = false, lentTitle = "", alternates = null, index = null, language = "", homes = null, additions = null } = {}) {
+  if (additions) {
+    fragment = { ...fragment, body: `${additions.before || ""}${fragment.body}${additions.after || ""}` };
+    if (schema && (additions.data || []).some((data) => data["@type"] === schema["@type"])) schema = null;
+  }
+  const said = [...(schema ? [schema] : []), ...(additions?.data || [])];
   const framedWith = (written, name) => {
     const whole = unescaped(written).replace(/\s+/g, " ").trim();
     const at = lentTitle ? whole.indexOf(lentTitle) : -1;
@@ -144,7 +154,7 @@ export function composeCollectionPage(shell, fragment, { title = "", summary = "
     const tag = code || index?.language || "x-default";
     return `<link rel="alternate" hreflang="${escape(tag)}" href="${escape(new URL(path, `${origin}/`).href)}">`;
   }).join("") : "";
-  const head = fragment.head + hreflang + (schema ? `<script type="application/ld+json">${JSON.stringify(schema).replace(/</g, "\\u003c")}</script>` : "");
+  const head = fragment.head + hreflang + said.map(ldJson).join("") + (additions?.head || "");
   const imageUrl = image ? new URL(image, `${origin}/`).href : "";
   const languageAt = (path) => (index?.languages || []).find((entry) => path === entry.prefix.slice(0, -1) || path.startsWith(entry.prefix))?.code || "";
   let rewriter = new HTMLRewriter()
@@ -152,7 +162,7 @@ export function composeCollectionPage(shell, fragment, { title = "", summary = "
     .on('link[rel="alternate"][hreflang]', { element(element) { element.remove(); } })
     .on('link[rel="canonical"]', { element(element) { if (canonical) element.setAttribute("href", canonical); } })
     .on('meta[property="og:url"]', { element(element) { if (canonical) element.setAttribute("content", canonical); } })
-    .on('meta[property="og:type"]', { element(element) { if (schema) element.setAttribute("content", "article"); } })
+    .on('meta[property="og:type"]', { element(element) { if (said.some((data) => ARTICLES.test(String(data["@type"] || "")))) element.setAttribute("content", "article"); } })
     .on('meta[property="og:image"],meta[name="twitter:image"]', { element(element) { if (imageUrl) element.setAttribute("content", imageUrl); } })
     .on("head", { element(element) {
       element.prepend(`<base href="${escape(origin)}/">`, { html: true });
@@ -238,7 +248,8 @@ export function replaceCanonicalHeader(headers, href) {
   return headers;
 }
 
-export async function serveCollection(request, index, { readList, shell } = {}) {
+// additions answers the website's page additions (parsePageAdditions), read only for a page that is drawn here.
+export async function serveCollection(request, index, { readList, shell, additions = null } = {}) {
   if (!["GET", "HEAD"].includes(request.method) || !index.collections.length) return null;
   const url = new URL(request.url);
   const route = collectionRoute(url.pathname, index);
@@ -259,7 +270,7 @@ export async function serveCollection(request, index, { readList, shell } = {}) 
   const home = homes[code] || "/";
   const named = { ...route.list, title: titleIn(route.list, code), path: route.list.paths[code], listPath: route.list.listPaths[code] };
   const designed = route.list.design?.look !== "simple" && route.list.stencils.includes(code);
-  let fragment, meta, alternates, shellPath = home, keepMain = false, ownHead = false, lentTitle = "";
+  let fragment, meta, page, alternates, shellPath = home, keepMain = false, ownHead = false, lentTitle = "";
   if (route.item) {
     const full = readList ? parseCollectionList(await readList(route.list.id)) : null;
     const item = full?.items.find((candidate) => candidate.path === route.item.path && candidate.status === "published");
@@ -277,6 +288,9 @@ export async function serveCollection(request, index, { readList, shell } = {}) 
       schema: full.preset === "blog" ? { "@context": "https://schema.org", "@type": "BlogPosting", headline: item.title,
         ...(item.date ? { datePublished: item.date } : {}), ...(image ? { image: new URL(image, url.origin).href } : {}),
         ...(item.summary ? { description: item.summary } : {}), inLanguage: language, mainEntityOfPage: url.href } : null };
+    page = { kind: "list-page", list: route.list.id, listData: full, item,
+      values: { title: item.title, summary: item.summary, date: /^\d{4}-\d{2}-\d{2}$/.test(String(item.date || "")) ? item.date : "",
+        image: firstImage(full.template, item.content || {})?.src || image } };
   } else {
     const items = route.list.items.filter((item) => languageOf(item) === code && !item.unlisted);
     const full = designed && readList ? parseCollectionList(await readList(route.list.id)) : null;
@@ -289,23 +303,26 @@ export async function serveCollection(request, index, { readList, shell } = {}) 
     } else fragment = renderListFragment({ ...named, items }, { language });
     alternates = Object.fromEntries(Object.entries(route.list.listPaths).filter(([other]) => route.list.items.some((item) => languageOf(item) === other)));
     meta = { title: named.title, summary: String(route.list.intro || "").replace(/[#*[\]()]/g, "").replace(/\s+/g, " ").trim().slice(0, 300) };
+    page = { kind: "list", list: route.list.id, values: { title: named.title, summary: meta.summary } };
   }
+  page.values = { ...page.values, url: `${url.origin}${url.pathname}`, language, origin: url.origin };
   if (shell) {
-    let page = await Promise.resolve().then(() => shell(shellPath)).catch(() => null);
-    if (!(page?.ok && (page.headers.get("content-type") || "").includes("text/html")) && shellPath !== home) {
-      await page?.body?.cancel?.();
-      page = await Promise.resolve().then(() => shell(home)).catch(() => null);
+    let lent = await Promise.resolve().then(() => shell(shellPath)).catch(() => null);
+    if (!(lent?.ok && (lent.headers.get("content-type") || "").includes("text/html")) && shellPath !== home) {
+      await lent?.body?.cancel?.();
+      lent = await Promise.resolve().then(() => shell(home)).catch(() => null);
       ownHead = false;
       lentTitle = "";
     }
-    if (page?.ok && (page.headers.get("content-type") || "").includes("text/html")) {
-      const composed = composeCollectionPage(page, fragment, { ...meta, origin: url.origin, canonical: `${url.origin}${url.pathname}`,
-        keepMain, ownHead, lentTitle, alternates, index, language: code, homes });
+    if (lent?.ok && (lent.headers.get("content-type") || "").includes("text/html")) {
+      const added = pageAdditions(await Promise.resolve().then(() => additions?.()).catch(() => null), page);
+      const composed = composeCollectionPage(lent, fragment, { ...meta, origin: url.origin, canonical: `${url.origin}${url.pathname}`,
+        keepMain, ownHead, lentTitle, alternates, index, language: code, homes, additions: added });
       // So a reader can tell a page drawn from a list from the website's own page at the same address.
       composed.headers.set("x-ww-collection", route.list.id);
       return request.method === "HEAD" ? new Response(null, composed) : composed;
     }
-    await page?.body?.cancel?.();
+    await lent?.body?.cancel?.();
   }
   return new Response(request.method === "HEAD" ? null : renderStandalonePage(fragment, { title: meta.title, origin: url.origin, language }), {
     headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "x-ww-collection": route.list.id }

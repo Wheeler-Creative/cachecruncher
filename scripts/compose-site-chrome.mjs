@@ -16042,6 +16042,29 @@ var DESIGN_DEFAULTS = Object.freeze({
   pages: Object.freeze({ look: "site", layout: "side", photo: "portrait", width: "wide", index: "grid" })
 });
 var DATE_STYLES = Object.freeze(["long", "medium", "short", "full"]);
+var PAGE_VALUES = Object.freeze(["title", "summary", "date", "url", "image", "language", "origin"]);
+var BLOCK_FORMS = Object.freeze(["block", "html", "date"]);
+var present = (value) => value !== void 0 && value !== null && value !== "" && !(typeof value === "object" && !Object.keys(value).length);
+var valueAt = (data2, path5) => path5.reduce((value, key) => value && typeof value === "object" ? (Array.isArray(value) ? value[0] : value)?.[key] : void 0, data2);
+var says = (data2, ...path5) => present(valueAt(data2, path5));
+var SEARCH_DATA_KINDS = Object.freeze({
+  JobPosting: Object.freeze({
+    ok: (data2) => says(data2, "title") && says(data2, "description") && says(data2, "datePosted") && says(data2, "hiringOrganization", "name") && (says(data2, "jobLocation", "address", "addressCountry") || says(data2, "applicantLocationRequirements")) && String(data2.description).trim() !== String(data2.title).trim(),
+    // One sentence on one line, so it is translated whole.
+    needs: 'A JobPosting needs title, description (the whole job as HTML), datePosted, hiringOrganization.name ("confidential" for an employer not named) and jobLocation.address.addressCountry, or applicantLocationRequirements for a fully remote job. Give validThrough as well when jobs close.'
+  }),
+  BlogPosting: Object.freeze({ ok: (data2) => says(data2, "headline"), needs: "A BlogPosting needs a headline." }),
+  Article: Object.freeze({ ok: (data2) => says(data2, "headline"), needs: "An Article needs a headline." }),
+  NewsArticle: Object.freeze({ ok: (data2) => says(data2, "headline"), needs: "A NewsArticle needs a headline." }),
+  Event: Object.freeze({ ok: (data2) => says(data2, "name") && says(data2, "startDate") && says(data2, "location"), needs: "An Event needs name, startDate and location." })
+});
+var PAGE_KINDS = Object.freeze({
+  "list-page": "each page of a list (a job, a post): list names which list, or every list",
+  list: "a list's own page, where its pages are listed: list names which list, or every list",
+  event: "each event's own page",
+  events: "the events page",
+  faq: "the questions page"
+});
 
 // src/site-content-detect.js
 var SOCIAL_HOSTS = [
@@ -17111,8 +17134,8 @@ async function adoptSharedLayout(site) {
     generation.framework.layoutSources = { header: "layout/header.html", footer: "layout/footer.html" };
     await writeFile(path3.join(site, ".site-generation.json"), JSON.stringify(generation, null, 2) + "\n");
   }
-  const present = new Set(files.map(route));
-  for (const key of Object.keys(manifest.pages)) if (!present.has(key)) delete manifest.pages[key];
+  const present2 = new Set(files.map(route));
+  for (const key of Object.keys(manifest.pages)) if (!present2.has(key)) delete manifest.pages[key];
   const referenced = new Set(Object.values(manifest.pages).flatMap((page) => page.head || []));
   for (const key of Object.keys(manifest.headNodes)) if (!referenced.has(key)) delete manifest.headNodes[key];
   await writeFile(path3.join(site, MANIFEST), JSON.stringify(manifest, null, 2) + "\n");
