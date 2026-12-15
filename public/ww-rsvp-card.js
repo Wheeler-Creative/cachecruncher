@@ -221,9 +221,12 @@ function paragraphs(text) {
   });
 }
 
-function eventList(events) {
+// heading: the card's own title over the list. An only event of the same name says its day and place and not its name
+// again.
+function eventList(events, heading = "") {
+  const only = Array.isArray(events) && events.length === 1 && String(events[0].name || "").trim() === String(heading || "").trim();
   return Array.isArray(events) && events.length ? el("ul", "wwc-events", events.map((event) => el("li", "wwc-event",
-    el("span", "wwc-event-name", event.name || ""), event.when ? el("span", "wwc-event-when", event.when) : null,
+    only ? null : el("span", "wwc-event-name", event.name || ""), event.when ? el("span", "wwc-event-when", event.when) : null,
     event.place ? el("span", "wwc-event-place", event.place) : null))) : null;
 }
 
@@ -468,7 +471,7 @@ export function drawCard(host, card = {}, options = {}) {
       words.heading ? el("h1", "wwc-heading", words.heading) : null,
       el("div", "wwc-ornament"),
       ...paragraphs(words.body),
-      eventList(options.events),
+      eventList(options.events, words.heading),
       words.closing ? el("p", "wwc-closing", words.closing) : null
     ));
   }

@@ -404,7 +404,7 @@ function storeNavigationSettings(snapshot) {
       && !String(item.href).startsWith("//") && (!item.until || String(item.until) >= today))
   })).filter((group) => group.items.length);
   return {
-    showStore: saved.showStore !== false, label: String(saved.label || "Store"), allLabel: String(saved.allLabel || "All products"),
+    showStore: saved.showStore !== false, label: String(saved.label || snapshot?.built?.name || "Store"), allLabel: String(saved.allLabel || "All products"),
     // A gallery or catalog sells nothing, so it has no cart (storeMode in shop-policy.js).
     selling: storeMode(snapshot?.storeDisplay) === "shop",
     showCart: saved.showCart !== false && storeMode(snapshot?.storeDisplay) === "shop", cartLabel: String(saved.cartLabel || "Cart"), groups,
@@ -3247,6 +3247,9 @@ function resolveShopCollection(snapshot, pathname, config = {}, collections = nu
   const index = collections || shopCollectionIndex(snapshot, config);
   const direct = index.find(group => group.path === path);
   if (direct) return { group: direct, path };
+  // /shop/ is the store itself, whatever category path its products carry. A shop copied from Squarespace keeps its
+  // products under /shop, so it was read as an empty category and its menu link removed (Grade A Jumbo Egg, Dec 2026).
+  if (path === "/shop/") return null;
   const alias = path.match(/^\/collections\/foc-(\d{1,2})-(\d{1,2})-(\d{2}|\d{4})(?:-[a-z0-9-]+)?\/$/i);
   if (alias) {
     const year = alias[3].length === 2 ? `20${alias[3]}` : alias[3];
@@ -3274,15 +3277,25 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
     if (!entry.has(key)) entry.set(key, make());
     return entry.get(key);
   };
-  // Whether the website publishes its own page at an address. Its files are fixed for as long as this server runs, so
-  // each address is asked once.
+  // Whether the website publishes its own page at an address: "list" for one made to list that category's products,
+  // "page" for any other, "" for none. Its files are fixed for as long as this server runs, so each address is asked once.
   const ownPages = new WeakMap();
   const ownPage = (env, path) => {
     if (!env?.ASSETS) return Promise.resolve(false);
     let asked = ownPages.get(env.ASSETS);
     if (!asked) ownPages.set(env.ASSETS, asked = new Map());
-    if (!asked.has(path)) asked.set(path, env.ASSETS.fetch(new Request(new URL(path, "https://site.invalid"))).then((response) => response.ok, () => false));
+    if (!asked.has(path)) asked.set(path, env.ASSETS.fetch(new Request(new URL(path, "https://site.invalid"))).then(async (response) => !response.ok ? ""
+      : String(response.headers.get("content-type") || "").includes("text/html") && (await response.text()).includes('data-ww-product-category="'+escapeStoreHtml(path)+'"') ? "list" : "page").catch(() => ""));
     return asked.get(path);
+  };
+  // Whether a category with nothing in it is left out of the menu, the page list and the sitemap. Not where the website
+  // has a page of its own there: that page is served (serveManagedShopCollection), so it keeps its place. Nor where the
+  // whole shop is empty: the page that is the shop stays in the menu until its first product is in. Grade A Jumbo Egg's
+  // "Shop" had left its menu this way while its shop was on (Dec 14 2026).
+  const leftOut = async (env, path, index) => {
+    if (/^\/(?:shop\/foc|categories|collections)\//i.test(path)) return true;
+    const own = await ownPage(env, path);
+    return own === "list" ? index.length > 0 : !own;
   };
   const totalOf = (snapshot, params) => remembered(snapshot, "total " + params.toString(), () => projectShopCatalog(snapshot, params).pagination?.total);
   const indexOf = snapshot => remembered(snapshot, "index", () => shopCollectionIndex(snapshot, SHOP_COLLECTION_CONFIG));
@@ -3384,6 +3397,9 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
       return totalOf(snapshot,params) > 0;
     }).map(group=>'<li><a class="nav-link" href="'+escapeStoreHtml(group.path+(filter?"?"+filter:""))+'">'+escapeStoreHtml(group.title+suffix)+'</a></li>').join("");
     const menu = kind => { const items = menuItems(kind); return items ? '<li class="nav-folder" data-ww-shop-collection-menu="'+kind+'"><details name="ww-nav-folders"><summary class="nav-link">'+(kind === "foc" ? "Preorders by FOC date" : "Shop categories")+'</summary><ul class="nav-submenu">'+items+'</ul></details></li>' : ""; };
+    // What stands in for a link that goes hides its menu item as well, where removing the link alone left an empty one
+    // (li:has(>[data-ww-store-hidden])).
+    const gone = "<span hidden data-ww-store-hidden></span>";
     const rewritten = new HTMLRewriter()
       .on("head",{element(element){if(banners.length)element.append('<style>.ww-store-announcements{display:grid;position:relative;z-index:2}.ww-store-announcement{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:.5rem 1rem;padding:.7rem 1.25rem;text-align:center;background:#213e52;color:#fff;font-size:.95rem;line-height:1.5}.ww-store-announcement[data-tone="neutral"]{background:#eef2f4;color:#243542}.ww-store-announcement[data-tone="warm"]{background:#f2e4c8;color:#41331d}.ww-store-announcement a{color:inherit;font-weight:600;text-decoration:underline;text-underline-offset:.2em}'+bannerColors+'</style>',{html:true});}})
       .on("main,article",{element(){contentStarted=true;}})
@@ -3410,17 +3426,19 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
       const label = attribute("data-ww-menu-label") || (kind === "foc" ? "Preorders by FOC date" : "Shop categories");
       element.setInnerContent('<details name="ww-nav-folders"><summary class="nav-link">'+escapeStoreHtml(label)+'</summary><ul class="nav-submenu">'+items+'</ul></details>',{html:true});
     }}).on("[data-ww-collection-path]",{element(element){const match=resolve(element.getAttribute("data-ww-collection-path"));if(match&&!match.group)element.remove();}})
-      .on("a[href]",{element(element){const path=element.getAttribute("href");if(!/^\/(?!\/)/.test(path))return;let url;try{url=new URL(path,"https://store.invalid");}catch{return;}const match=resolve(url.pathname);
+      .on("a[href]",{async element(element){const path=element.getAttribute("href");if(!/^\/(?!\/)/.test(path))return;let url;try{url=new URL(path,"https://store.invalid");}catch{return;}const match=resolve(url.pathname);
         if(url.search && (match?.group || ["/shop/","/shop","/collections/all/"].includes(url.pathname))){
           const params = new URLSearchParams(url.search);params.set("view","list");params.set("pageSize","1");
           if(match?.group?.kind === "category")params.set("category",match.group.categoryPath);
           if(match?.group?.kind === "foc")params.set("cutoffDate",match.group.cutoffDate);
           const total=totalOf(snapshot,params);
-          if(total===0){element.remove();return;}
+          if(total===0){element.replace(gone,{html:true});return;}
         }
         if(["/collections/","/collections"].includes(url.pathname)&&ownCollections)return;
         if(["/collections/all/","/collections/all","/collections/","/collections"].includes(url.pathname)){element.setAttribute("href","/shop/"+url.search);return;}
-        if(!match)return;if(!match.group)element.remove();else element.setAttribute("href",match.path+url.search+url.hash);}}).transform(response);
+        if(!match)return;
+        if(!match.group){if(await leftOut(env,match.path,index))element.replace(gone,{html:true});return;}
+        element.setAttribute("href",match.path+url.search+url.hash);}}).transform(response);
     const result = new Response(rewritten.body, rewritten);
     result.headers.set("cache-control", "no-store");
     return result;
@@ -3442,10 +3460,11 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
     if (!snapshot?.enabled) return updated;
     const manifest = await updated.json();
     const index = shopCollectionIndex(snapshot, SHOP_COLLECTION_CONFIG);
-    manifest.routes = (manifest.routes || []).filter(route => {
+    const shown = await Promise.all((manifest.routes || []).map(async route => {
       const match = resolveShopCollection(snapshot,route.path,SHOP_COLLECTION_CONFIG,index);
-      return !match || (match.group && match.path === route.path);
-    });
+      return !match || (match.path === route.path && (Boolean(match.group) || !await leftOut(env,match.path,index)));
+    }));
+    manifest.routes = (manifest.routes || []).filter((_,at) => shown[at]);
     return Response.json(manifest, {headers:updated.headers});
   }
   async function addCommerceRoutesToSitemap(body, env, origin) {
@@ -3453,13 +3472,16 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
     const snapshot = await readCommerceSnapshot(env);
     if (!snapshot?.enabled) return updated;
     const index = shopCollectionIndex(snapshot, SHOP_COLLECTION_CONFIG);
-    return String(updated).replace(/<url>\s*<loc>([^<]+)<\/loc>[\s\S]*?<\/url>/g, (entry,loc) => {
+    const entries = /<url>\s*<loc>([^<]+)<\/loc>[\s\S]*?<\/url>/g;
+    const shown = await Promise.all([...String(updated).matchAll(entries)].map(async ([,loc]) => {
       try {
         const path = new URL(loc,origin).pathname;
         const match = resolveShopCollection(snapshot,path,SHOP_COLLECTION_CONFIG,index);
-        return match && (!match.group || match.path !== path) ? "" : entry;
-      } catch { return entry; }
-    });
+        return !match || (match.path === path && (Boolean(match.group) || !await leftOut(env,match.path,index)));
+      } catch { return true; }
+    }));
+    let at = 0;
+    return String(updated).replace(entries, entry => shown[at++] ? entry : "");
   }
 
   return {serveManagedShopCollection, commerceRoutes, addCommerceNavigation,

@@ -41,12 +41,48 @@ html { -webkit-text-size-adjust: 100%; overflow-x: clip; }
 }
 .wwr-panel h2 { margin: 0 0 16px; font-family: var(--wwc-heading); font-weight: 400; font-size: clamp(22px, 5.6vw, 28px); line-height: 1.25; }
 .wwr-panel h2:focus { outline: none; }
+.wwr-form h2 { scroll-margin-top: 20px; }
 .wwr-panel h3 { margin: 0 0 4px; font-family: var(--wwc-heading); font-weight: 400; font-size: 19px; color: var(--wwc-accent-text, var(--wwc-accent)); }
 .wwr-panel p { margin: 0 0 6px; line-height: 1.55; }
 .wwr-detail + .wwr-detail { margin-top: 18px; padding-top: 18px; border-top: 1px solid color-mix(in srgb, var(--wwc-ink) 14%, transparent); }
 .wwr-reply-by { margin-top: 18px !important; font-style: italic; }
 .wwr-panel a { color: var(--wwc-ink); text-decoration-color: var(--wwc-accent); text-underline-offset: 3px; }
 .wwr-muted { opacity: .72; font-weight: 400; }
+
+/* What else the event says (about() in ww-rsvp.js): its page's words, pictures and buttons, then its pieces, a menu or a
+   schedule (the ww-event-* names, public/event-page-site.js partMarkup), in one column on the card's paper. */
+.wwr-about-body { overflow-wrap: break-word; }
+.wwr-about .wwr-about-body > *, .wwr-about .ww-event-part > * { margin: 0; }
+.wwr-about .wwr-about-body > * + *, .wwr-about .ww-event-part > * + * { margin-top: 14px; }
+.wwr-about .wwr-about-body > * + h3 { margin-top: 26px; }
+.wwr-about .wwr-about-body > h3 + * { margin-top: 6px; }
+.wwr-about .wwr-about-body > figure, .wwr-about .wwr-about-body > * + figure, .wwr-about .wwr-about-body > figure + * { margin-top: 20px; }
+.wwr-about .wwr-about-body > figure:first-child { margin-top: 0; }
+.wwr-about-body img { display: block; max-width: 100%; height: auto; margin: 0 auto; border-radius: 4px; }
+.wwr-about-body figcaption { margin-top: 6px; font-size: 14px; text-align: center; opacity: .8; }
+.wwr-about-body ul { padding-left: 20px; line-height: 1.55; }
+.wwr-about-body li + li { margin-top: 4px; }
+.wwr-detail-buttons { display: flex; flex-wrap: wrap; gap: 10px; }
+.wwr-detail-button, .wwr-about-body .ww-event-button {
+  display: inline-block; min-height: 44px; padding: 10px 22px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--wwc-ink) 45%, transparent); text-decoration: none !important;
+}
+.wwr-about .wwr-about-body > .ww-event-part { margin-top: 28px; padding-top: 24px; border-top: 1px solid color-mix(in srgb, var(--wwc-ink) 14%, transparent); }
+.wwr-about .wwr-about-body > .ww-event-part:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.ww-event-part h2 { font-size: 22px; }
+.ww-event-part ul { list-style: none; padding: 0; display: grid; gap: 10px; }
+.ww-event-part ul.ww-event-rules { list-style: disc; padding-left: 20px; }
+.ww-event-items li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.ww-event-item-price { margin-left: auto; }
+.ww-event-item-detail, .ww-event-item-tags { flex-basis: 100%; font-size: 15px; opacity: .8; }
+.ww-event-item-tags span + span::before { content: ", "; }
+.ww-event-choose-one, .ww-event-summary, .ww-event-rule-agree { font-size: 15px; opacity: .8; }
+.ww-event-rule-agree { display: block; }
+.ww-event-times li { display: grid; grid-template-columns: minmax(84px, max-content) minmax(0, 1fr); gap: 0 14px; }
+.ww-event-people li { display: grid; gap: 4px; }
+.ww-event-people img { max-width: 160px !important; margin: 0 !important; }
+/* Stays at the foot of the window while the details are read, and ends right above the form. */
+.wwr-jump { position: sticky; bottom: 16px; margin: 24px 0 0 !important; text-align: center; pointer-events: none; }
+.wwr-jump .wwr-button { pointer-events: auto; }
 
 .wwr-form { display: grid; gap: 16px; }
 .wwr-people { display: grid; gap: 14px; }

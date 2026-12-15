@@ -639,6 +639,13 @@ function partMarkup(part, pages, { language, words, id }) {
   return `<section class="ww-event-part ww-event-part-${escape(String(part.kind || "part").replace(/[^a-z0-9_-]/gi, ""))}" aria-labelledby="${id}"><h2 id="${id}">${escape(part.title)}</h2>`
     + `${part.summary ? `<p class="ww-event-summary">${escape(part.summary)}</p>` : ""}${out.join("")}</section>`;
 }
+// An event's pieces (its menu, schedule, house rules …) drawn by themselves, for a page that says the rest of the event in
+// its own way (a guest's invitation, src/invitations/event-details.js). parts: as stored, { kind, title, summary, blocks }.
+export function partsMarkup(parts, { language = "en", currency = "USD", id = "ww-event-part" } = {}) {
+  const words = eventPageWords(language), pages = { currency, seating: {} };
+  return (Array.isArray(parts) ? parts : []).filter(isObject).map((part) => ({ kind: line(part.kind, 40), title: line(part.title, 200), summary: line(part.summary, 500), blocks: cleanBlocks(part.blocks) }))
+    .map((part, index) => partMarkup(part, pages, { language, words, id: `${id}-${index + 1}` })).join("");
+}
 
 // An all-day event runs to the end of its last day (endAt is that day itself).
 const stillOn = (event, now) => Date.parse(event.endAt || event.startAt) + (event.allDay ? 24 * 3600 * 1000 : 0) >= now;
@@ -1122,8 +1129,10 @@ function removalRoots(found, off) {
 export async function readPageContent(html) {
   const read = await walkPage(String(html || ""));
   const inPage = (entry) => (read.seenMain ? entry.main : true);
+  // What `map` has at an element or the nearest one around it.
+  const holding = (at, map) => { while (at >= 0 && !map.has(at)) at = read.shape.parents[at] ?? -1; return map.get(at) || null; };
   const textAt = new Map(), pictureAt = new Map(), linkAt = new Map(), sourceAt = new Map();
-  const pieces = [], seen = new Map(), byKey = new Map();
+  const pieces = [], seen = new Map(), byKey = new Map(), textOf = new Map();
   for (const text of read.texts.filter(inPage)) {
     const words = wordsOf(text.raw);
     if (text.nested || !words || words.length > PAGE_CONTENT_LIMITS.text || (text.mark && seen.has(text.mark))) continue;
@@ -1136,6 +1145,7 @@ export async function readPageContent(html) {
     } else seen.set(text.mark, 1);
     textAt.set(text.at, key);
     pieces.push({ at: text.at, key, kind: "text", tag: text.tag === "a" ? "button" : text.tag, text: words, ...(text.rich ? { link: true } : {}) });
+    textOf.set(text.at, pieces.at(-1));
   }
   for (const picture of read.pictures.filter(inPage)) {
     const key = picture.mark ? `i:${picture.mark}` : `p${fingerprint(pictureOf(picture.src))}`;
@@ -1150,11 +1160,16 @@ export async function readPageContent(html) {
     const key = `l${fingerprint(link.href)}`;
     linkAt.set(link.at, key);
     const label = wordsOf(link.raw).replace(/\n/g, " ").slice(0, 120);
+    const around = holding(link.at, textOf);
+    if (around) (around.links ||= []).push({ key, label });
     const known = byKey.get(key);
     if (known) { known.count += 1; if (!known.label && label) known.label = label; continue; }
     const piece = { at: link.at, key, kind: "link", href: link.href.slice(0, PAGE_CONTENT_LIMITS.address), label, count: 1 };
     byKey.set(key, piece); pieces.push(piece);
   }
+  // One address is one piece however many links go to it, so the words say which: links, the links in them ({ key, label }),
+  // and opens, the link they are in (a button's words, or the name on a card that is a link).
+  for (const piece of textOf.values()) { const key = holding(piece.at, linkAt); if (key) piece.opens = key; }
   pieces.sort((a, b) => a.at - b.at);
   const kept = pieces.slice(0, PAGE_CONTENT_LIMITS.pieces).map(({ at: _at, ...piece }) => piece);
   return { pieces: kept, more: pieces.length > kept.length, found: { textAt, pictureAt, linkAt, sourceAt, shape: read.shape, seenMain: read.seenMain } };

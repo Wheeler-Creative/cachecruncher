@@ -2,7 +2,9 @@
 // server serves the page and passes its two calls on to the platform (scripts/invitations/rsvp-runtime.mjs):
 //   load - the household's view: the card, the events they are invited to, the questions, and any reply they gave;
 //   save - their reply, checked again by the platform against the invitation as the owner wrote it.
-// The card plays first (public/ww-rsvp-card.js); the details and the reply form follow once it is open. Everything a guest
+// The card shows first (public/ww-rsvp-card.js), the event itself where the host designed none; the details, what else the
+// event says (its page's words and pictures, its menu or schedule: src/invitations/event-details.js) and the reply form
+// follow once it is open, so this one page is all a guest needs, with no login. Everything a guest
 // reads here is in their language (English, Turkish or Spanish), with the host's own words as the host wrote them.
 // The code stays in the address after #, which no server sees, so the link can be shared within the household. A guest
 // with no link (a printed invitation, or a link cut short) types the code from their invitation instead, and one who
@@ -18,7 +20,7 @@ const WORDS = {
     badLink: "This invitation link doesn't work. Please use the whole link from your invitation.",
     notOpen: "This invitation isn't open yet. Please come back soon.", busy: "Please wait a moment and try again.",
     unavailable: "Your invitation can't be opened just now. Please try again in a minute.",
-    details: "Details", map: "Map", replyBy: (day) => `Please reply by ${day}.`, yourReply: "Your reply", whoComing: "Who will attend?",
+    details: "Details", about: "About the event", goReply: "Reply", map: "Map", replyBy: (day) => `Please reply by ${day}.`, yourReply: "Your reply", whoComing: "Who will attend?",
     accept: "Will attend", decline: "Can't attend", yourGuest: "Your guest", guestName: "Your guest's name",
     questions: "A few questions", optional: "optional", choose: "Choose…",
     message: "A note to the hosts", address: "Your mailing address",
@@ -36,7 +38,7 @@ const WORDS = {
     badLink: "Bu davetiye bağlantısı çalışmıyor. Lütfen davetiyenizdeki bağlantının tamamını kullanın.",
     notOpen: "Bu davetiye henüz yanıtlara açık değil. Lütfen daha sonra tekrar bakın.", busy: "Lütfen biraz bekleyip tekrar deneyin.",
     unavailable: "Davetiyeniz şu anda açılamıyor. Lütfen bir dakika sonra tekrar deneyin.",
-    details: "Ayrıntılar", map: "Harita", replyBy: (day) => `Lütfen ${day} tarihine kadar yanıt verin.`, yourReply: "Yanıtınız", whoComing: "Kimler katılacak?",
+    details: "Ayrıntılar", about: "Etkinlik hakkında", goReply: "Yanıtla", map: "Harita", replyBy: (day) => `Lütfen ${day} tarihine kadar yanıt verin.`, yourReply: "Yanıtınız", whoComing: "Kimler katılacak?",
     accept: "Katılacak", decline: "Katılamayacak", yourGuest: "Misafiriniz", guestName: "Misafirinizin adı",
     questions: "Birkaç soru", optional: "isteğe bağlı", choose: "Seçin…",
     message: "Ev sahiplerine bir not", address: "Posta adresiniz",
@@ -54,7 +56,7 @@ const WORDS = {
     badLink: "Este enlace de invitación no funciona. Usa el enlace completo de tu invitación.",
     notOpen: "Esta invitación aún no está abierta. Vuelve pronto.", busy: "Espera un momento y vuelve a intentarlo.",
     unavailable: "Tu invitación no se puede abrir ahora mismo. Inténtalo de nuevo en un minuto.",
-    details: "Detalles", map: "Mapa", replyBy: (day) => `Por favor, responde antes del ${day}.`, yourReply: "Tu respuesta", whoComing: "¿Quién asistirá?",
+    details: "Detalles", about: "Sobre el evento", goReply: "Responder", map: "Mapa", replyBy: (day) => `Por favor, responde antes del ${day}.`, yourReply: "Tu respuesta", whoComing: "¿Quién asistirá?",
     accept: "Asistirá", decline: "No podrá asistir", yourGuest: "Tu invitado", guestName: "Nombre de tu invitado",
     questions: "Algunas preguntas", optional: "opcional", choose: "Elige…",
     message: "Una nota para los anfitriones", address: "Tu dirección postal",
@@ -71,6 +73,8 @@ const LANGUAGE_NAMES = { en: "English", tr: "Türkçe", es: "Español" };
 const KEY = "ww-rsvp-code";
 const root = document.querySelector("[data-ww-rsvp]");
 const siteName = root?.dataset.siteName || "";
+// The owner's look at this page (public/collections/send-invitations.js guestPagePreview): the same page, given its view, sending nothing.
+const looking = root?.hasAttribute("data-preview") === true;
 let language = (navigator.language || "en").slice(0, 2).toLowerCase();
 if (!WORDS[language]) language = "en";
 const t = () => WORDS[language] || WORDS.en;
@@ -230,6 +234,7 @@ function questionField(question, id, value, onValue) {
       question.options.map((option) => el("option", { value: option, selected: value === option }, option)));
     input.addEventListener("change", () => onValue(input.value));
   } else if (question.type === "checkbox") {
+    // Select all: not a list, one yes-or-no question.
     input = el("input", { id, type: "checkbox", checked: value === true });
     input.addEventListener("change", () => onValue(input.checked));
     return el("div", { class: "wwr-field wwr-check" }, input, el("label", { for: id }, question.label));
@@ -289,7 +294,7 @@ function form() {
     if (focused) document.getElementById(focused)?.focus();
   };
   refresh();
-  box.append(el("h2", {}, words.whoComing), people, household);
+  box.append(el("h2", { id: "wwr-reply", tabindex: "-1" }, words.whoComing), people, household);
   if (settings.askMessage) {
     const message = el("textarea", { id: "wwr-message", rows: "3", maxlength: "2000" });
     message.value = draft.message;
@@ -312,6 +317,7 @@ function form() {
   box.append(error, button);
   box.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (looking) return;
     const wrong = problem();
     if (wrong) { error.textContent = wrong.message; document.getElementById(wrong.focus)?.focus(); return; }
     error.textContent = "";
@@ -359,13 +365,16 @@ function summary(justSaved) {
   return box;
 }
 
+// A ready-made invitation (plain) already says above what, when and where: only what it leaves out is said here.
 function details() {
-  const words = t(), events = view.invitation.events;
-  const box = el("section", { class: "wwr-panel wwr-details" }, el("h2", {}, words.details));
+  const words = t(), plain = view.invitation.plain === true, all = view.invitation.events;
+  const events = plain ? all.filter((event) => event.address || event.mapUrl || event.note) : all;
+  if (plain && !events.length && !(view.invitation.settings.replyBy && view.state === "open")) return null;
+  const box = el("section", { class: "wwr-panel wwr-details" }, events.length ? el("h2", {}, words.details) : null);
   for (const event of events) {
-    const when = eventWhen(event, language);
-    box.append(el("div", { class: "wwr-detail" }, el("h3", {}, event.name), when ? el("p", {}, when) : null,
-      event.place ? el("p", {}, event.place) : null, event.address ? el("p", { class: "wwr-muted" }, event.address) : null,
+    const when = plain ? "" : eventWhen(event, language);
+    box.append(el("div", { class: "wwr-detail" }, plain && all.length === 1 ? null : el("h3", {}, event.name), when ? el("p", {}, when) : null,
+      event.place && !plain ? el("p", {}, event.place) : null, event.address ? el("p", { class: "wwr-muted" }, event.address) : null,
       event.mapUrl ? el("p", {}, el("a", { href: event.mapUrl, target: "_blank", rel: "noopener noreferrer" }, words.map)) : null,
       ...paragraphs(event.note)));
   }
@@ -374,13 +383,34 @@ function details() {
   return box;
 }
 
+// What else the event says. The platform wrote this markup itself, from words and addresses alone, and the page's policy runs
+// no script in it. Where it is long, a button at the foot of the window goes to the form, so nobody scrolls to find it.
+function about(replying) {
+  const words = t(), html = view.invitation.details;
+  if (!html) return null;
+  const box = el("section", { class: "wwr-panel wwr-about", "aria-labelledby": "wwr-about" }, el("h2", { id: "wwr-about" }, words.about));
+  const body = el("div", { class: "wwr-about-body" });
+  body.innerHTML = html;
+  box.append(body);
+  if (replying && html.length > 900) {
+    box.append(el("p", { class: "wwr-jump" }, el("button", { type: "button", class: "wwr-button", onclick: () => {
+      const form = document.getElementById("wwr-reply");
+      form?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      form?.focus({ preventScroll: true });
+    } }, words.goReply)));
+  }
+  return box;
+}
+
 // What follows the card once it is open: the details, then the form (or the reply they gave, or that replies closed).
 // note: why the reply shown isn't the one this guest just wrote (someone else in the household changed it).
 function after(justSaved = false, note = "") {
   const host = root.querySelector(".wwr-after");
+  // Before they reply, what the event is comes first; after it, their reply does.
+  const replying = view.state === "open" && (editing || !view.guest.repliedAt);
   host.replaceChildren(...[details(), note ? el("p", { class: "wwr-panel wwr-changed", role: "alert" }, note) : null,
-    view.state === "open" && (editing || !view.guest.repliedAt) ? form() : summary(justSaved),
-    el("p", { class: "wwr-again" }, el("button", { type: "button", class: "wwr-link", onclick: () => card?.play() }, t().again))].filter(Boolean));
+    ...(replying && !editing ? [about(true), form()] : [replying ? form() : summary(justSaved), about(false)]),
+    view.invitation.plain ? null : el("p", { class: "wwr-again" }, el("button", { type: "button", class: "wwr-link", onclick: () => card?.play() }, t().again))].filter(Boolean));
   host.hidden = false;
   if (justSaved) host.querySelector(".wwr-summary h2")?.focus();
   if (note) host.querySelector(".wwr-changed")?.scrollIntoView({ block: "center" });
@@ -390,7 +420,7 @@ function after(justSaved = false, note = "") {
 // here and they type the one from their own invitation.
 function whose() {
   const words = t();
-  return el("p", { class: "wwr-who" }, words.forYou(view.guest.label), " ", el("button", { type: "button", class: "wwr-link", onclick: notMine }, words.notYou));
+  return el("p", { class: "wwr-who" }, words.forYou(view.guest.label), " ", looking ? null : el("button", { type: "button", class: "wwr-link", onclick: notMine }, words.notYou));
 }
 function forget() {
   card?.stop(); card = null;
@@ -456,4 +486,10 @@ async function start() {
   draw();
 }
 
-start();
+if (looking) addEventListener("ww-rsvp-look", (event) => {
+  view = event.detail;
+  if (WORDS[view.language]) language = view.language;
+  opened = false; editing = false;
+  startDraft(); paint(); draw();
+});
+else start();

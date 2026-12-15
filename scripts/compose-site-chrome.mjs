@@ -8565,6 +8565,29 @@ function renderDocumentLayout(values, template = SITE_LAYOUT_TEMPLATE) {
   validateDocumentLayout(template);
   return template.replace(/{{(\w+)}}/g, (_, key) => String(values[key] ?? ""));
 }
+var WRAPPER_TAG = /<div\b[^<>]*\sdata-ww-source-wrapper(?:="")?[^<>]*>/gi;
+var attributeOf = (tag, name) => new RegExp(`\\s${name}="([^"<>]*)"`, "i").exec(tag)?.[1] || "";
+function wrappedContentSpan(html, { from = 0, start, end }) {
+  const opened = new RegExp(`(?:\\s*${WRAPPER_TAG.source})+\\s*$`, "i").exec(html.slice(from, start))?.[0];
+  if (!opened) return { start, end };
+  const count = opened.match(WRAPPER_TAG).length;
+  const closed = new RegExp(`^(?:\\s*</div>){${count}}`, "i").exec(html.slice(end))?.[0];
+  return closed ? { start: start - opened.trimStart().length, end: end + closed.length } : { start, end };
+}
+function sourceWrappers(html) {
+  const source = String(html ?? "");
+  const main = source.search(/<main\b/i);
+  if (main < 0) return [];
+  return [...source.slice(0, main).matchAll(WRAPPER_TAG)].map(([tag]) => {
+    const id2 = attributeOf(tag, "id"), names = attributeOf(tag, "class");
+    return { ...id2 ? { id: id2 } : {}, ...names ? { class: names } : {} };
+  });
+}
+function wrapSourceContent(content, wrappers) {
+  if (!wrappers?.length) return content;
+  const safe = (value) => String(value).replace(/["<>]/g, "");
+  return wrappers.map((wrapper) => `<div${wrapper.id ? ` id="${safe(wrapper.id)}"` : ""}${wrapper.class ? ` class="${safe(wrapper.class)}"` : ""} data-ww-source-wrapper="">`).join("") + content + "</div>".repeat(wrappers.length);
+}
 
 // scripts/source-language-lib.mjs
 import { load } from "cheerio";
@@ -15857,14 +15880,15 @@ function chromeSpans(html, { allowDerivedRegion = false } = {}) {
   const bodyStart = location.startTag.endOffset;
   const bodyEnd = location.endTag?.startOffset ?? source.length;
   if (region.start < bodyStart || region.end > bodyEnd) return null;
-  const tail = source.slice(region.end, bodyEnd).match(/(?:\s*<script\b[^>]*>[\s\S]*?<\/script>)+\s*$/i);
+  const content = wrappedContentSpan(source, { from: bodyStart, start: region.start, end: region.end });
+  const tail = source.slice(content.end, bodyEnd).match(/(?:\s*<script\b[^>]*>[\s\S]*?<\/script>)+\s*$/i);
   const footerEnd = tail ? bodyEnd - tail[0].length : bodyEnd;
   return {
     bodyStart,
     bodyEnd,
     headerStart: bodyStart,
-    headerEnd: region.start,
-    footerStart: region.end,
+    headerEnd: content.start,
+    footerStart: content.end,
     footerEnd,
     mainStart: region.start,
     mainEnd: region.end
@@ -15944,7 +15968,7 @@ function applyChrome(html, { header = "", footer = "", route: route2 = "/", acti
   if (!spans) throw new Error("this page has no single <main>, so its chrome cannot be separated");
   const chrome = chromeForRoute({ header, footer, languages }, route2);
   const composed = markCurrent(chrome.header, route2, { activeClass });
-  return source.slice(0, spans.headerStart) + composed + source.slice(spans.mainStart, spans.mainEnd) + clearCurrent(chrome.footer, activeClass) + source.slice(spans.footerEnd);
+  return source.slice(0, spans.headerStart) + composed + source.slice(spans.headerEnd, spans.footerStart) + clearCurrent(chrome.footer, activeClass) + source.slice(spans.footerEnd);
 }
 var CONTENT_TAG = /\sdata-ww-(?:edit|kind|label|part|help|group|shape)="[^"]*"/g;
 function withoutContentTags(fragment) {
@@ -17004,7 +17028,7 @@ function documentParts(html) {
     return loc ? html.slice(loc.startOffset, loc.endOffset).trim() : "";
   }).filter(Boolean);
   const content = html.slice(spans.mainStart, spans.mainEnd);
-  return { head: nodes, htmlAttributes: attrs(find(tree, "html")), bodyAttributes: attrs(find(tree, "body")), content: region.container === "main" ? content : `<main>${content}</main>`, header: html.slice(spans.headerStart, spans.headerEnd), footer: html.slice(spans.footerStart, spans.footerEnd), scripts: html.slice(spans.footerEnd, spans.bodyEnd) };
+  return { head: nodes, htmlAttributes: attrs(find(tree, "html")), bodyAttributes: attrs(find(tree, "body")), content: region.container === "main" ? content : `<main>${content}</main>`, header: html.slice(spans.headerStart, spans.headerEnd), footer: html.slice(spans.footerStart, spans.footerEnd), scripts: html.slice(spans.footerEnd, spans.bodyEnd), wrappers: sourceWrappers(html) };
 }
 async function pages(site, directory = "public") {
   const result = [];
@@ -17057,7 +17081,7 @@ async function adoptSharedLayout(site) {
     const common2 = first.parts.head.filter((node) => !/^<title\b|^<meta\b[^>]*name=["']description["']|^<link\b[^>]*rel=["']canonical["']|^<script\b[^>]*application\/ld\+json/i.test(node) && full.every((entry) => entry.parts.head.includes(node)));
     await mkdir(path3.join(site, "layout"), { recursive: true });
     for (const [file, value] of [["layout/site.html", SITE_LAYOUT_TEMPLATE], ["layout/head.html", common2.join("\n")], ["layout/header.html", first.parts.header], ["layout/footer.html", first.parts.footer], ["layout/scripts.html", (full.find((entry) => String(entry.parts.scripts || "").trim()) || first).parts.scripts]]) if (await optional(site, file) === null) await writeFile(path3.join(site, file), value);
-    manifest = { version: 2, defaults: { htmlAttributes: first.parts.htmlAttributes, bodyAttributes: first.parts.bodyAttributes }, headNodes: {}, pages: {} };
+    manifest = { version: 2, defaults: { htmlAttributes: first.parts.htmlAttributes, bodyAttributes: first.parts.bodyAttributes, ...first.parts.wrappers.length ? { wrappers: first.parts.wrappers } : {} }, headNodes: {}, pages: {} };
   }
   if (manifest.version !== 2) throw Error("Unsupported shared layout source version");
   for (const { file } of apps) manifest.pages[route(file)] = { standalone: true };
@@ -17065,6 +17089,7 @@ async function adoptSharedLayout(site) {
   const sharedScripts = await read(site, "layout/scripts.html");
   for (const { file, parts } of full) {
     if (!parts.head.length && manifest.pages[route(file)]) {
+      if (parts.wrappers.length) manifest.pages[route(file)].wrappers = parts.wrappers;
       await writeFile(path3.join(site, "public", file), parts.content + "\n");
       continue;
     }
@@ -17073,7 +17098,7 @@ async function adoptSharedLayout(site) {
       manifest.headNodes[key] = node;
       return key;
     });
-    manifest.pages[route(file)] = { head, ...JSON.stringify(parts.htmlAttributes) !== JSON.stringify(manifest.defaults.htmlAttributes) ? { htmlAttributes: parts.htmlAttributes } : {}, ...JSON.stringify(parts.bodyAttributes) !== JSON.stringify(manifest.defaults.bodyAttributes) ? { bodyAttributes: parts.bodyAttributes } : {}, ...parts.scripts.trim() && parts.scripts !== sharedScripts ? { scripts: parts.scripts } : {} };
+    manifest.pages[route(file)] = { head, ...JSON.stringify(parts.wrappers) !== JSON.stringify(manifest.defaults.wrappers || []) ? { wrappers: parts.wrappers } : {}, ...JSON.stringify(parts.htmlAttributes) !== JSON.stringify(manifest.defaults.htmlAttributes) ? { htmlAttributes: parts.htmlAttributes } : {}, ...JSON.stringify(parts.bodyAttributes) !== JSON.stringify(manifest.defaults.bodyAttributes) ? { bodyAttributes: parts.bodyAttributes } : {}, ...parts.scripts.trim() && parts.scripts !== sharedScripts ? { scripts: parts.scripts } : {} };
     await writeFile(path3.join(site, "public", file), parts.content + "\n");
   }
   for (const file of files) if (!manifest.pages[route(file)]) {
@@ -17201,7 +17226,7 @@ async function renderSharedSource(site, file, html, sources = null) {
   const values = { htmlAttributes: attributes(page.htmlAttributes || manifest.defaults.htmlAttributes), bodyAttributes: attributes(page.bodyAttributes || manifest.defaults.bodyAttributes), head: sources.head + "\n" + (page.head || []).map((key) => {
     if (!(key in manifest.headNodes)) throw Error("Missing shared head node");
     return manifest.headNodes[key];
-  }).join("\n"), header: markCurrent(chrome.header, route(file)), content: html, footer: chrome.footer, scripts: page.scripts?.trim() ? page.scripts : sources.scripts };
+  }).join("\n"), header: markCurrent(chrome.header, route(file)), content: wrapSourceContent(html, page.wrappers ?? manifest.defaults.wrappers), footer: chrome.footer, scripts: page.scripts?.trim() ? page.scripts : sources.scripts };
   return tagComposedChrome(renderDocumentLayout(values, template), route(file));
 }
 async function compileSharedSite(site, { check = false, strictLanguages = null } = {}) {
