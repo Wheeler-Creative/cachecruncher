@@ -37,6 +37,19 @@ const violation = (id, impact, nodes = 1) => ({
   console.log("ok   responsive scans merge duplicate rules without losing distinct nodes");
 }
 
+// The colour fixes are made from these nodes: Caley Cosmetics' home page failed contrast in 36 places at the two
+// widths, and keeping the first 16 left her lower sections for a second full repair round (Dec 3 2026).
+{
+  const desktop = violation("color-contrast", "serious", 22);
+  const mobile = { ...violation("color-contrast", "serious", 30), nodes: violation("color-contrast", "serious", 30).nodes.map((node) => ({ ...node, target: `${node.target} span` })) };
+  const merged = mergeViolations([{ violations: [desktop] }, { violations: [mobile] }]);
+  assert.equal(merged[0].nodes.length, 52, "every failing element at both widths is kept");
+  assert.equal(mergeViolations([{ violations: [violation("color-contrast", "serious", 100)] }, { violations: [mobile] }])[0].nodes.length, 100,
+    "up to the hundred a scan keeps of one rule");
+  assert.match(formatViolations(merged), /and 44 more element\(s\)/, "a report still prints eight");
+  console.log("ok   every failing element of a rule is kept for the repairs, not the first sixteen");
+}
+
 // Impact helps prioritize repairs, but every detected WCAG failure blocks AA
 // conformance. Responsive UI is checked at desktop and mobile widths.
 {

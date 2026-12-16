@@ -321,8 +321,33 @@ function targetText(target) {
   return (Array.isArray(target) ? target.join(" ") : String(target || "")).replace(/\s+/g, " ").trim();
 }
 
+// The pages a copied website's shared rule is for, as classes on <html> at the start of its selector
+// (copied-stylesheet-lib.mjs: `:where(html[class*="ww-source-page-"]:where(:not(.a,.b,…)))`, `:where(html:is(.a,.b,…))`,
+// `:where(html.a)`), or "". The list weighs nothing but grows with the copy: Caley Cosmetics' related-post links were
+// `<80 pages> .blog_post .rbc_card_link`, 2,684 characters (Dec 3 2026). Rewriting that rule's own selector is what fixes
+// every post at once, so the list does not count towards a selector's length; the scan measures it the same way.
+const PAGE_SCOPE_PARTS = /\.ww-source-page-[0-9a-f]+|\[class\*=(?:"ww-source-page-"|'ww-source-page-')\]|:(?:where|is|not)\(|html|[\s,()]/g;
+export function copiedPageScope(selector) {
+  const text = String(selector || "");
+  if (!/^(?::where\(\s*)?html\b/.test(text)) return "";
+  let depth = 0;
+  let index = 0;
+  for (; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "(" || char === "[") depth += 1;
+    else if (char === ")" || char === "]") depth -= 1;
+    else if (depth === 0 && /[\s>+~]/.test(char)) break;
+  }
+  const scope = text.slice(0, index);
+  return scope.replace(PAGE_SCOPE_PARTS, "") || index >= text.length ? "" : scope;
+}
+// Beyond the pages' list a selector is held to 600 characters; with it, to 16,000 (about 430 pages listed).
+const MAX_OWN_SELECTOR = 600;
+const MAX_SCOPED_SELECTOR = 16000;
+
 export function isSafeOverrideSelector(selector) {
-  return typeof selector === "string" && selector.length > 0 && selector.length <= 600
+  return typeof selector === "string" && selector.length > 0 && selector.length <= MAX_SCOPED_SELECTOR
+    && selector.length - copiedPageScope(selector).length <= MAX_OWN_SELECTOR
     && !/[{};<\\]|\/\*|\*\//.test(selector);
 }
 
@@ -353,9 +378,14 @@ const namesPlace = (selector) => /#[A-Za-z_-]|\[data-ww-block=/.test(String(sele
 // TheGlamourAddict's grey dates (.article__date) failed on her pink cards (.card__info); on her cream article pages the
 // same rule's grey reads, and keeps her colour. Its specificity is the source rule's own. A rule already held to one
 // place (her testimonial band's #QuotesSection) needs no more.
+// A fill rule for the same copied pages as the text's rule is held without its own copy of the pages' list: the text's
+// selector already asks for those pages, and the list would be written three times.
 const onFill = (selector, fill) => {
   if (!fill || fill === selector || namesPlace(selector)) return selector;
-  const held = `${selector}:where(${fill}, ${fill} *)`;
+  const scope = copiedPageScope(selector);
+  const rest = scope && copiedPageScope(fill) === scope ? fill.slice(scope.length).trim() : "";
+  const place = rest && !/^[>+~]/.test(rest) ? rest : fill;
+  const held = `${selector}:where(${place}, ${place} *)`;
   return isSafeOverrideSelector(held) ? held : selector;
 };
 

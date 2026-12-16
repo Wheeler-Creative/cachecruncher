@@ -187,11 +187,34 @@ export async function scanPage(page, { tags = WCAG_21_AA_TAGS, scriptPath, defer
         }
         return [...list, selectorText.slice(start).trim()];
       };
+      // A copied website's rule shared by many pages begins with the pages it is for, as classes on <html>
+      // (copied-stylesheet-lib.mjs): :where(html[class*="ww-source-page-"]:where(:not(.a,.b,…))) or :where(html:is(.a,.b,…)).
+      // That list weighs nothing, but on a large copy it runs to thousands of characters: Caley Cosmetics' related-post
+      // links (`<pages> .blog_post .rbc_card_link`, pink on white) were 2,684 long, so the length limit below refused the
+      // rule that colours them on every post, and each post's three links took a rule of their own instead, a new set
+      // for each post a round happened to sample (Dec 3 2026). Only what follows the pages counts towards the limit.
+      // The same measure as copiedPageScope in accessibility-fast-agent.mjs.
+      const pagesScope = (selector) => {
+        const text = String(selector || "");
+        if (!/^(?::where\(\s*)?html\b/.test(text)) return "";
+        let depth = 0;
+        let index = 0;
+        for (; index < text.length; index += 1) {
+          const char = text[index];
+          if (char === "(" || char === "[") depth += 1;
+          else if (char === ")" || char === "]") depth -= 1;
+          else if (depth === 0 && /[\s>+~]/.test(char)) break;
+        }
+        const scope = text.slice(0, index);
+        const left = scope.replace(/\.ww-source-page-[0-9a-f]+|\[class\*=(?:"ww-source-page-"|'ww-source-page-')\]|:(?:where|is|not)\(|html|[\s,()]/g, "");
+        return left || index >= text.length ? "" : scope;
+      };
+      const longSelector = (part) => part.length > 16000 || part.length - pagesScope(part).length > 600;
       // The last rule whose re-declaration after every stylesheet visibly changes `property` on `observed`.
       const provedRule = (rules, node, observed, property) => {
         for (const selectorText of [...rules].reverse()) {
           for (const part of selectorParts(selectorText)) {
-            if (!part || part.length > 600 || /[{}]/.test(part) || /^(?:html|body|:root|\*)$/.test(part) || !node.matches(part)) continue;
+            if (!part || longSelector(part) || /[{}]/.test(part) || /^(?:html|body|:root|\*)$/.test(part) || !node.matches(part)) continue;
             // A class generated from one inline style is carried by every element that had it; it is not a source token.
             if (/\.ww-source-inline-[0-9a-f]{8,}/.test(part) && !/[#[]/.test(part)) continue;
             probe = probe || document.createElement("style");
@@ -366,6 +389,14 @@ export function blockingViolations(violations) {
 // A rule can fail at both responsive widths. Keep one rule entry while
 // retaining distinct affected elements, so reports and repair prompts stay
 // compact without hiding mobile-only defects.
+//
+// EVERY FAILING ELEMENT, NOT THE FIRST SIXTEEN (Caley Cosmetics, staging, Dec 3 2026). The measured colour fixes are
+// made from these nodes, and this kept only the first 16 of a rule, in page order, desktop first. Her home page fails
+// contrast in 36 places at the two widths: the first round's rules stopped at the second of four "Shop now" buttons,
+// and the third and fourth, her story button, her newsletter band and her blog button were given rules only by a
+// second full round. Her blog posts' last related-post link was left the same way. Reports print 8
+// (formatViolations); scanPage keeps 100 of a rule, and so does this.
+const MERGED_NODES_PER_RULE = 100;
 export function mergeViolations(scans) {
   const merged = new Map();
   for (const scan of scans || []) {
@@ -374,7 +405,7 @@ export function mergeViolations(scans) {
       const seen = new Set(current.nodes.map((node) => `${node.target}\u0000${node.failureSummary}`));
       for (const node of violation.nodes || []) {
         const key = `${node.target}\u0000${node.failureSummary}`;
-        if (!seen.has(key) && current.nodes.length < 16) {
+        if (!seen.has(key) && current.nodes.length < MERGED_NODES_PER_RULE) {
           current.nodes.push(node);
           seen.add(key);
         }

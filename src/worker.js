@@ -731,6 +731,21 @@ function projectShopCatalog(snapshot, params) {
     const first = rows[0]?.catalog?.orderCutoffAt || null;
     cutoffWindow = { name: "next-cutoff", cutoffAt: first };
   }
+  // One row per upcoming order cutoff date (window=cutoffs, groups=N, at most 12): the products of the next N dates still
+  // open, nearest first, so a list of rows by date rolls forward on its own as each date passes. Each date keeps its own
+  // first pageSize products (cutoffGroups says how many it has), so no row crowds out the next.
+  let cutoffDays = null, open = null;
+  if (params.get("window") === "cutoffs") {
+    const zone = snapshot.collectionTimeZone || "UTC";
+    open = (row) => Date.parse(row.catalog?.orderCutoffAt || "") > Date.now() ? productCutoffDay(row, zone) : "";
+    // At most 12 (Banner's Cave asked for seven, 2026-12-15; six was the old cap). Written here, never as a module
+    // constant: a site's own server code is a copy of this function without the module around it, so a name defined
+    // outside it is undefined there (PR 1489 did that, and every rows-by-date list on the site answered 500).
+    const wanted = Math.min(12, Math.max(1, Math.floor(Number(params.get("groups")) || 4)));
+    cutoffDays = [...new Set(rows.map(open).filter(Boolean))].sort().slice(0, wanted);
+    rows = rows.filter((row) => cutoffDays.includes(open(row)));
+    cutoffDays = cutoffDays.map((day) => ({ day, cutoffAt: rows.find((row) => open(row) === day)?.catalog?.orderCutoffAt || null }));
+  }
   // What is on sale now (sale=1): the Sale link's list. How many products are, before that filter, tells the filter
   // bar whether to offer it.
   const onSaleCount = new Set(rows.filter((row) => row.onSale).map((row) => row.sourceKey || row.id)).size;
@@ -808,8 +823,17 @@ function projectShopCatalog(snapshot, params) {
   const total = entries.length;
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const page = Math.min(pages, Math.max(1, Math.floor(Number(params.get("page")) || 1)));
+  // Rows by date: each date's first pageSize products, in the list's order, the nearest date first.
+  let cutoffGroups = null, shown = entries.slice((page - 1) * pageSize, page * pageSize);
+  if (cutoffDays) {
+    const dayOf = (group) => group.map(open).filter(Boolean).sort()[0] || "";
+    const byDay = new Map(cutoffDays.map(({ day }) => [day, []]));
+    for (const group of entries) byDay.get(dayOf(group))?.push(group);
+    shown = [...byDay.values()].flatMap((list) => list.slice(0, pageSize));
+    cutoffGroups = cutoffDays.map(({ day, cutoffAt }) => ({ day, cutoffAt, total: byDay.get(day).length }));
+  }
   // Lists use only a thumbnail and the data needed to summarize the real variants.
-  const selected = entries.slice((page - 1) * pageSize, page * pageSize).map((group) => {
+  const selected = shown.map((group) => {
     const active = group.filter((variant) => variant.active);
     const displayed = active.length ? active : group;
     const row = displayed[0];
@@ -845,11 +869,14 @@ function projectShopCatalog(snapshot, params) {
         // Its maker, for a card that shows it (a copied Shopify theme's vendor line, product-card-runtime.mjs).
         ...(row.catalog?.brand ? { brand: row.catalog.brand } : {}) },
       orderingClosed: group.every((variant) => variant.orderingClosed),
+      // Which row by date it belongs to (window=cutoffs).
+      ...(open ? { cutoffDay: group.map(open).filter(Boolean).sort()[0] || "" } : {}),
       currency: row.currency, active: group.some((variant) => variant.active),
       purchasable: group.some((variant) => variant.active && variant.purchasable), variantCount: group.length
     };
   });
-  return { ...result(selected), pagination: { page, pageSize, pages, total }, ...(cutoffWindow ? { cutoffWindow } : {}), facets: {
+  return { ...result(selected), pagination: cutoffGroups ? { page: 1, pageSize, pages: 1, total: selected.length } : { page, pageSize, pages, total },
+    ...(cutoffWindow ? { cutoffWindow } : {}), ...(cutoffGroups ? { cutoffGroups } : {}), facets: {
     categories: [...categories.values()].map(({ value, label }) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label)),
     ...(cutoffDates.length ? { cutoffDates } : {}),
     ...(onSaleCount ? { onSale: onSaleCount } : {}),

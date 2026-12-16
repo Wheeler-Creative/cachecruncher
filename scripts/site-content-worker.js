@@ -33,6 +33,7 @@ import { parseLooks } from "./look-site.js";
 import { POPUPS_RENDER_VERSION, activePopup, addPopup, parsePopups, popupAsset } from "./popup-site.js";
 import { FAQ_PAGE_PATH, FAQ_RENDER_VERSION, addFaqs, parseFaqs, serveFaqPage } from "./faq-site.js";
 import { SIGNUPS_RENDER_VERSION, addSignupForm, parseSignups, signupAsset } from "./signups-site.js";
+import { MESSAGES_RENDER_VERSION, addMessagesBox, messagesAsset, parseMessages, serveMessagesApi } from "./messages-site.js";
 import { JOIN_PREFIX, SIGNUP_FORMS_RENDER_VERSION, addSignupForms, parseSignupForms, serveJoinConfirm, serveJoinPage, signupFormsAsset, signupFormsFor } from "./signup-forms-site.js";
 import { CUSTOMER_RUNTIME_VERSION, SCHEDULER_RENDER_VERSION, addCustomerAccountNav, customerAccountRoute, customerAccountSnapshot, partnerApiRoute, webAppRoute, webAppSnapshot, addWebAppEntry } from './site-customer-runtime.js';
 
@@ -276,7 +277,9 @@ export function addSchedulerNav(response, snapshot) {
 // (stripPlatformCredit in scripts/generation/generate-site-build.mjs), so this is the second guard, not the first.
 // It speaks the page's language (its <html lang>, which a Turkish-first site's Worker is not told), else the one given.
 // 2: a footer that already names Jaybird Digital gets no second credit (2026-11-04).
-export const CREDIT_RENDER_VERSION = 2;
+// 3: every link to us is rel="nofollow", the platform's line and any written into a page, shown or hidden. Google's
+//    spam policies list links spread across many sites' footers as link spam (2026-12-15).
+export const CREDIT_RENDER_VERSION = 3;
 export const SITE_CREDIT_URL = "https://jaybirddigital.com/?ref=site";
 const CREDIT_WORDS = { en: "Website by Jaybird Digital", tr: "Jaybird Digital tarafından hazırlandı", de: "Website von Jaybird Digital",
   es: "Sitio web creado por Jaybird Digital", fr: "Site réalisé par Jaybird Digital" };
@@ -287,7 +290,7 @@ const CREDIT_STYLE = "<style>.ww-credit{display:block;box-sizing:border-box;widt
   + ".ww-credit a{display:inline-flex;align-items:center;min-height:44px;padding:0 .25rem;color:inherit;"
   + "text-decoration:underline;text-underline-offset:.2em}</style>";
 export function renderSiteCredit(language = "en", { styled = true } = {}) {
-  return `${styled ? CREDIT_STYLE : ""}<p class="ww-credit" data-ww-credit><a href="${SITE_CREDIT_URL}">${creditWords(language)}</a></p>`;
+  return `${styled ? CREDIT_STYLE : ""}<p class="ww-credit" data-ww-credit><a href="${SITE_CREDIT_URL}" rel="nofollow">${creditWords(language)}</a></p>`;
 }
 // Whether a page's policy lets it use a <style> of its own. One that doesn't (a guest's invitation page,
 // scripts/invitations/rsvp-runtime.mjs) styles the credit in its own stylesheet, and is sent none it would refuse.
@@ -298,9 +301,16 @@ export function allowsInlineStyle(policy = "") {
 }
 const OURS = /^https?:\/\/(?:www\.)?jaybirddigital\.com(?:[/?#]|$)/i;
 const NAMED = /\bJaybird\s+Digital\b/i;
+const isOurs = (element) => OURS.test(String(element.getAttribute("href") || "").trim());
+function unfollow(element) {
+  const rel = String(element.getAttribute("rel") || "").split(/\s+/).filter(Boolean);
+  if (!rel.some((value) => value.toLowerCase() === "nofollow")) element.setAttribute("rel", [...rel, "nofollow"].join(" "));
+}
 export function addSiteCredit(response, { shown = true, language = "en" } = {}) {
-  if (!shown || typeof HTMLRewriter === "undefined") return response;
+  if (typeof HTMLRewriter === "undefined") return response;
   if (!response?.ok || !String(response.headers?.get?.("content-type") || "").includes("text/html")) return response;
+  // Without the platform's line there may still be a link to us that the website's own pages carry.
+  if (!shown) return new HTMLRewriter().on("a[href]", { element(element) { if (isOurs(element)) unfollow(element); } }).transform(response);
   let inside = 0, footer = 0, placed = false, linked = false, named = false, tail = "", spoken = language;
   const styled = allowsInlineStyle(response.headers.get("content-security-policy"));
   const credit = () => renderSiteCredit(spoken, { styled });
@@ -331,7 +341,9 @@ export function addSiteCredit(response, { shown = true, language = "en" } = {}) 
       });
     } })
     .on("a[href]", { element(element) {
-      if (footer && OURS.test(String(element.getAttribute("href") || "").trim())) linked = true;
+      if (!isOurs(element)) return;
+      unfollow(element);
+      if (footer) linked = true;
     } })
     .on("body", { element(element) {
       element.onEndTag((end) => {
@@ -359,6 +371,7 @@ export function advertiseRules(response, env, { signupForms = false } = {}) {
     marked.headers.set("x-ww-signups", String(SIGNUPS_RENDER_VERSION));
     marked.headers.set("x-ww-credit", String(CREDIT_RENDER_VERSION));
     marked.headers.set("x-ww-tags", String(TAGS_RENDER_VERSION));
+    marked.headers.set("x-ww-messages", String(MESSAGES_RENDER_VERSION));
     if (env?.CUSTOMER_ACCOUNT_ACTOR_RATE && env?.CUSTOMER_ACCOUNT_SITE_RATE) {
       marked.headers.set("x-ww-customer-accounts", String(CUSTOMER_RUNTIME_VERSION));
       marked.headers.set("x-ww-account-menu", "1");
@@ -610,6 +623,14 @@ export function withSiteContent(handler, options = {}) {
     if (text !== signupsMemo.text) signupsMemo = { text, settings: parseSignups(text) };
     return signupsMemo.settings;
   };
+  // Messages' box (public/messages-site.js): the Message us button, while the owner has it on.
+  const readMessages = siteContentReader({ ...options, key: siteId ? `site-integrations/${siteId}/messages.json` : "" });
+  let messagesMemo = { text: null, settings: parseMessages("") };
+  const messagesFor = async (env) => {
+    const text = siteId ? await readMessages(env) : "";
+    if (text !== messagesMemo.text) messagesMemo = { text, settings: parseMessages(text) };
+    return messagesMemo.settings;
+  };
   // Sign-up forms (public/signup-forms-site.js): their own pages, the confirmation page, and the forms drawn into pages.
   // Only a Worker that takes them at /api/join serves them; it says so by passing the forms' bot check.
   const joins = typeof options.joinFormCheck === "function";
@@ -667,7 +688,7 @@ export function withSiteContent(handler, options = {}) {
       // A request reads up to a dozen small snapshots below, each one when its turn comes. On a quiet website, where the
       // 20-second cache has run out, that was 1-2 seconds before the first byte of every page (Career Hunter,
       // 2026-10-23). They are read together first, so the turns below find them cached: one read's wait, not twelve.
-      if (siteId) await Promise.all([read, readAccounts, readScheduler, readNewsletter, readWebApp, readPopups, readFaqs, readSignups, readCollections, readEvents, readImages, readSecurity, readTags]
+      if (siteId) await Promise.all([read, readAccounts, readScheduler, readNewsletter, readWebApp, readPopups, readFaqs, readSignups, readMessages, readCollections, readEvents, readImages, readSecurity, readTags]
         .map((reader) => reader(env).catch(() => null)));
       // The platform's records beside a site's pictures (meta/media-usage.json and the build's folders) are not served.
       if (internalMediaRequest(request)) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
@@ -701,6 +722,13 @@ export function withSiteContent(handler, options = {}) {
       if (siteId) {
         const asset = signupAsset(request);
         if (asset) return asset;
+      }
+      // Messages' box: its script, and its two calls carried to the platform.
+      if (siteId && new URL(request.url).pathname.startsWith("/_ww/messages")) {
+        const asset = messagesAsset(request);
+        if (asset) return asset;
+        const api = await serveMessagesApi(request, { siteId, platformOrigin: env.PORTAL_ORIGIN || "https://jaybirddigital.com", settings: await messagesFor(env).catch(() => parseMessages("")) });
+        if (api) return api;
       }
       if (siteId && joins) {
         const asset = signupFormsAsset(request);
@@ -888,6 +916,12 @@ export function withSiteContent(handler, options = {}) {
         try {
           response = addTags(response, await tagsFor(env));
         } catch { /* the page without its tags */ }
+      }
+      // The Message us button, on real page views only, as the tags.
+      if (siteId && !asWritten && !preview.highlight && !previewWorkerHost(request)) {
+        try {
+          response = addMessagesBox(response, await messagesFor(env), { pathname: new URL(request.url).pathname });
+        } catch { /* the page without the button */ }
       }
       let content = await read(env);
       // A page the platform reads as written is the website's own markup (its lists and page sets are read off it), so

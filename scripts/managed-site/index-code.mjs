@@ -16,6 +16,14 @@ if (isMain && (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_K
 if (isMain) requireEnvironment(["GITHUB_REPOSITORY"]);
 const config = isMain ? await loadConfig() : null;
 const MAX_CHUNK_CHARS = 3500;
+// The files an owner's change touches most are read first, so the source budget (maxSourceBytes) is never spent before
+// them. In name order, Banner's Cave's 36 copied pages and the platform's scripts filled its 500 KB ahead of
+// public/styles.css (2026-12-15), and its assistant could not read the styles its home page's flip book was made of.
+const FIRST = ["public/index.html", "public/styles.css"];
+export function indexOrder(a, b) {
+  const rank = (file) => (FIRST.includes(file) ? 0 : file.startsWith("layout/") ? 1 : 2);
+  return rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0);
+}
 const CHUNK_OVERLAP_CHARS = 300;
 
 function allowedPath(filePath) {
@@ -145,7 +153,7 @@ async function refreshCopiedForms(repository) {
 if (isMain && await indexAvailable()) {
   const repository = await findRepository();
   await refreshCopiedForms(repository);
-  const files = (await Promise.all(config.allowedRoots.map(listFiles))).flat().sort();
+  const files = (await Promise.all(config.allowedRoots.map(listFiles))).flat().sort(indexOrder);
   const commit = process.env.GITHUB_SHA || execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const chunks = [];
   let usedBytes = 0;

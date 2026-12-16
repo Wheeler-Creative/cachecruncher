@@ -16828,12 +16828,28 @@ var DATED_EVENT_ENRICHMENT_PROMPT = [
   "Keep sourceKey unchanged. Leave unknown fields empty. Dates must be ISO values only when the source contains an explicit year or an existing date attribute supplies it."
 ].join(" ");
 
+// src/content/markup-integrity.js
+var COMMENTS = /<!--[\s\S]*?(?:-->|$)/g;
+var RAW_TEXT = /(<(script|style|textarea|title)\b[^>]*>)([\s\S]*?)(?=<\/\2\b|$)/gi;
+var blank = (text) => " ".repeat(text.length);
+var readable = (html) => html.replace(COMMENTS, blank).replace(RAW_TEXT, (whole, open, tag, inside2) => open + blank(inside2));
+var UNFINISHED = /<\/[a-zA-Z][a-zA-Z0-9:-]*(?![a-zA-Z0-9:-])(?=\s*(?:<|$))/g;
+function unfinishedEndTags(html) {
+  return [...readable(String(html ?? "")).matchAll(UNFINISHED)].map((match) => ({ at: match.index + match[0].length, tag: match[0] }));
+}
+function finishEndTags(html) {
+  let finished = String(html ?? "");
+  for (const { at: at2 } of unfinishedEndTags(finished).reverse()) finished = `${finished.slice(0, at2)}>${finished.slice(at2)}`;
+  return finished;
+}
+
 // src/site-content-tag.js
 function tagChrome(html, { route: route2 = "/" } = {}) {
+  const whole = finishEndTags(html);
   try {
-    return tagContent(html, { route: route2, chromeOnly: true }).html;
+    return tagContent(whole, { route: route2, chromeOnly: true }).html;
   } catch {
-    return html;
+    return whole;
   }
 }
 function attribute(name, value) {
