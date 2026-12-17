@@ -23,9 +23,12 @@ import { composeCollectionPage, pageAdditions } from "./collection-pages-site.js
 // 9: a piece its owner took off such a page goes with the block that held only it, and a picture can be taken off
 // (event-page-site.js removalRoots). 10: the month calendar shows a private event's time as taken (the snapshot's `taken`,
 // scripts/collections/event-calendar-runtime.mjs), which the website's own script draws: it comes with the same update.
+// 11: an event page's top picture is shown whole beside the title (above it on a phone), never cut, darkened or covered
+// by the title (event-page-site.js STYLE; events deep dive, Dec 16).
+// 12: a repeating event's page folds every date still to come under "All N dates" below its next five (walk E3).
 // A website's Worker that answers with a lower x-ww-dated is brought up to date through the site runtime upgrade,
 // never through an edit.
-export const DATED_RENDER_VERSION = 10;
+export const DATED_RENDER_VERSION = 12;
 
 const escape = (text) => String(text ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const PATH = /^\/[a-z0-9]+(?:-[a-z0-9]+)*\/$/;

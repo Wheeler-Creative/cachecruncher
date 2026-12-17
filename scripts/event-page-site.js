@@ -374,27 +374,27 @@ function movedTo(path, pages) {
 const WORDS = {
   en: { tickets: "Get tickets", closes: "Replies close {date}", members: "Members: sign in to reply", memberParts: "Members see more when signed in",
     calendar: "Add to calendar", map: "Map", cancelled: "This event has been cancelled.", cancelledDate: "This date has been cancelled.",
-    moved: "Moved from {date}.", next: "Next dates", more: "See all events", repeats: "Repeats", all: "All events",
+    moved: "Moved from {date}.", moreN: "{n} more dates", next: "Next dates", more: "See all events", repeats: "Repeats", all: "All events",
     times: "Schedule", seating: "Seating chart", rules: "Please note", downloads: "Files", upcoming: "Coming up", none: "No more dates are scheduled.",
     agree: "You agree to this when you reply.", chooseOne: "Choose one" },
   tr: { tickets: "Bilet alın", closes: "Yanıtlar {date} tarihinde kapanır", members: "Üyeler: yanıt vermek için giriş yapın", memberParts: "Üyeler giriş yaptığında daha fazlasını görür",
     calendar: "Takvime ekle", map: "Harita", cancelled: "Bu etkinlik iptal edildi.", cancelledDate: "Bu tarih iptal edildi.",
-    moved: "{date} tarihinden taşındı.", next: "Sonraki tarihler", more: "Tüm etkinlikleri görün", repeats: "Tekrarlanır", all: "Tüm etkinlikler",
+    moved: "{date} tarihinden taşındı.", moreN: "{n} tarih daha", next: "Sonraki tarihler", more: "Tüm etkinlikleri görün", repeats: "Tekrarlanır", all: "Tüm etkinlikler",
     times: "Program", seating: "Oturma planı", rules: "Lütfen dikkat", downloads: "Dosyalar", upcoming: "Yaklaşanlar", none: "Planlanmış başka tarih yok.",
     agree: "Yanıt verdiğinizde bunu kabul edersiniz.", chooseOne: "Birini seçin" },
   de: { tickets: "Tickets holen", closes: "Anmeldeschluss {date}", members: "Mitglieder: zum Antworten anmelden", memberParts: "Angemeldete Mitglieder sehen mehr",
     calendar: "Zum Kalender hinzufügen", map: "Karte", cancelled: "Diese Veranstaltung wurde abgesagt.", cancelledDate: "Dieser Termin wurde abgesagt.",
-    moved: "Verschoben vom {date}.", next: "Nächste Termine", more: "Alle Veranstaltungen ansehen", repeats: "Wiederholt sich", all: "Alle Veranstaltungen",
+    moved: "Verschoben vom {date}.", moreN: "{n} weitere Termine", next: "Nächste Termine", more: "Alle Veranstaltungen ansehen", repeats: "Wiederholt sich", all: "Alle Veranstaltungen",
     times: "Ablauf", seating: "Sitzplan", rules: "Bitte beachten", downloads: "Dateien", upcoming: "Demnächst", none: "Keine weiteren Termine geplant.",
     agree: "Mit Ihrer Antwort stimmen Sie dem zu.", chooseOne: "Eines zur Wahl" },
   es: { tickets: "Conseguir entradas", closes: "Las respuestas cierran el {date}", members: "Socios: inicia sesión para responder", memberParts: "Los socios ven más al iniciar sesión",
     calendar: "Añadir al calendario", map: "Mapa", cancelled: "Este evento se ha cancelado.", cancelledDate: "Esta fecha se ha cancelado.",
-    moved: "Se movió del {date}.", next: "Próximas fechas", more: "Ver todos los eventos", repeats: "Se repite", all: "Todos los eventos",
+    moved: "Se movió del {date}.", moreN: "{n} fechas más", next: "Próximas fechas", more: "Ver todos los eventos", repeats: "Se repite", all: "Todos los eventos",
     times: "Programa", seating: "Plano de asientos", rules: "Ten en cuenta", downloads: "Archivos", upcoming: "Próximamente", none: "No hay más fechas programadas.",
     agree: "Al responder aceptas esto.", chooseOne: "Elige uno" },
   fr: { tickets: "Obtenir des billets", closes: "Réponses jusqu'au {date}", members: "Membres : connectez-vous pour répondre", memberParts: "Les membres connectés en voient plus",
     calendar: "Ajouter à l'agenda", map: "Plan", cancelled: "Cet événement est annulé.", cancelledDate: "Cette date est annulée.",
-    moved: "Déplacé du {date}.", next: "Prochaines dates", more: "Voir tous les événements", repeats: "Se répète", all: "Tous les événements",
+    moved: "Déplacé du {date}.", moreN: "{n} autres dates", next: "Prochaines dates", more: "Voir tous les événements", repeats: "Se répète", all: "Tous les événements",
     times: "Programme", seating: "Plan de salle", rules: "À noter", downloads: "Fichiers", upcoming: "À venir", none: "Aucune autre date n'est prévue.",
     agree: "En répondant, vous l'acceptez.", chooseOne: "Au choix" }
 };
@@ -475,13 +475,17 @@ const STYLE = `<style>.ww-event{--ww-fill-bg:color-mix(in srgb,var(--color-prima
 body[class*="button-shape-square"] .ww-event,body[class*="button-shape-square"] .ww-dated{--ww-r:0;--ww-br:0;--ww-pill:0}
 body[class*="button-shape-pill"] .ww-event,body[class*="button-shape-pill"] .ww-dated{--ww-br:999px}
 .ww-event-hero{position:relative;isolation:isolate;display:flex;flex-direction:column;justify-content:flex-end;box-sizing:border-box;min-height:clamp(13rem,26vw,20rem);padding:clamp(2.25rem,5vw,4rem) max(1rem,calc((100% - 66rem)/2)) clamp(1.75rem,4vw,3rem);background:var(--color-surface,var(--ww-tint));border-bottom:1px solid var(--ww-line)}
-.ww-event-hero.has-picture{min-height:clamp(21rem,40vw,30rem);padding-top:clamp(4.5rem,9vw,7rem);color:#fff;background:#1d1c1a;border-bottom:0}
-body.ww-header-overlay .ww-event-hero{padding-top:clamp(9rem,16vw,11.5rem)}body.ww-header-overlay .ww-event-hero.has-picture{min-height:clamp(24rem,44vw,33rem)}
-body.ww-header-overlay .ww-event-hero:not(.has-picture){min-height:clamp(18rem,34vw,26rem);color:var(--ww-fill-fg,#fff);background:var(--ww-fill-bg,#1d1c1a);border-bottom:0}
-.ww-event-hero.has-picture a,body.ww-header-overlay .ww-event-hero a{color:inherit}
+.ww-event-hero.has-picture{display:grid;grid-template-columns:minmax(0,1fr);align-content:end;justify-items:start}
+body.ww-header-overlay .ww-event-hero{padding-top:clamp(9rem,16vw,11.5rem)}
+body.ww-header-overlay .ww-event-hero{min-height:clamp(18rem,34vw,26rem);color:var(--ww-fill-fg,#fff);background:var(--ww-fill-bg,#1d1c1a);border-bottom:0}
+body.ww-header-overlay .ww-event-hero a{color:inherit}
 .ww-event-picture{position:absolute;inset:0;z-index:-1;margin:0;overflow:hidden}
 .ww-event-picture img{display:block;width:100%;height:100%;object-fit:cover;border-radius:0}
 .ww-event-picture::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.5) 0,rgba(0,0,0,.3) 28%,rgba(0,0,0,.55) 58%,rgba(0,0,0,.84) 100%)}
+.ww-event-hero .ww-event-picture{position:static;inset:auto;z-index:auto;order:-1;overflow:visible;margin:0 0 1.25rem;max-width:100%}
+.ww-event-hero .ww-event-picture img{width:auto;max-width:100%;height:auto;max-height:min(28rem,60vh);object-fit:contain;border-radius:var(--ww-r)}
+.ww-event-hero .ww-event-picture::after{content:none;background:none}
+@media (min-width:48rem){.ww-event-hero.has-picture{grid-template-columns:minmax(0,1fr) minmax(0,auto);column-gap:clamp(1.5rem,4vw,3.5rem);align-content:center}.ww-event-hero.has-picture>*{grid-column:1}.ww-event-hero.has-picture>.ww-event-picture{grid-column:2;grid-row:1/span 3;align-self:center;justify-self:end;margin:0;max-width:min(30rem,42vw)}}
 .ww-event .ww-event-hero h1{margin:0 0 1rem;max-width:20ch;font-size:clamp(2.1rem,1.2rem + 4.6vw,4.25rem);line-height:1.04;color:inherit;text-wrap:balance;overflow-wrap:anywhere}
 .ww-event-facts{margin:0;padding:0;list-style:none;display:flex;flex-wrap:wrap;align-items:center;gap:.6rem 1.75rem;font-size:1.05rem}
 .ww-event-facts li{margin:0}.ww-event-when{font-size:clamp(1.1rem,1rem + .5vw,1.35rem);font-weight:700;line-height:1.35}.ww-event-when span{font-weight:400}
@@ -549,7 +553,7 @@ body.ww-header-overlay .ww-event-hero:not(.has-picture){min-height:clamp(18rem,3
 .ww-event-next ul{border-top:0}.ww-event-next li{display:flex;flex-wrap:wrap;align-items:center;gap:.1rem 1.25rem;padding:.35rem 0;border-bottom:1px solid var(--ww-line)}
 .ww-event-next li>img{width:4rem;height:3rem;object-fit:cover;border-radius:var(--ww-r);flex:none}
 .ww-event-next li>time{flex:0 1 14rem;font-weight:700;font-size:1.08rem}.ww-event-next li>span{color:var(--ww-quiet);flex:1 1 auto}
-.ww-event-next li>a{font-weight:600}.ww-event-next .ww-event-next-cancelled{text-decoration:line-through}.ww-event-next>p{margin:.5rem 0 0}
+.ww-event-all-dates{margin:.75rem 0 0}.ww-event-all-dates>summary{display:inline-flex;align-items:center;gap:.5rem;min-height:44px;cursor:pointer;list-style:none;font-weight:700;text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:.2em}.ww-event-all-dates>summary::-webkit-details-marker{display:none}.ww-event-all-dates>summary::after{content:"+";text-decoration:none;font-size:1.25em;line-height:1}.ww-event-all-dates[open]>summary::after{content:"\\2212"}.ww-event-all-dates>summary:focus-visible{outline:3px solid currentColor;outline-offset:3px}.ww-event-all-dates>ul{margin:.25rem 0 0}.ww-event-next li>a{font-weight:600}.ww-event-next .ww-event-next-cancelled{text-decoration:line-through}.ww-event-next>p{margin:.5rem 0 0}
 .ww-event-members{margin:0;padding:1.25rem 0;border-top:1px solid var(--ww-line)}.ww-event-members a{display:inline-flex;align-items:center;min-height:44px;font-weight:600}
 .ww-event-back{margin:0;padding-top:1.5rem;border-top:1px solid var(--ww-line)}.ww-event-back a::before{content:"\\2190" / "";margin-right:.5rem}
 .ww-event-part hr{border:0;border-top:1px solid var(--ww-line);margin:1.5rem 0}
@@ -745,16 +749,22 @@ export function renderEventFragment(pages, route, { language = "en", now = Date.
   const pictures = new Map();
   for (const entry of dates) if (entry.imageUrl) pictures.set(entry.imageUrl, (pictures.get(entry.imageUrl) || 0) + 1);
   const usualPicture = [...pictures].sort((a, b) => b[1] - a[1])[0]?.[0] || "";
+  const dateItem = (entry) => {
+    const label = shortDay(entry, language);
+    const link = entry.path ? `<a href="${escape(entry.path)}">${escape(label)}</a>` : escape(label);
+    const named = entry.title !== (owner.title || title) ? ` <span>${escape(entry.title)}</span>` : "";
+    // A date with a picture of its own (another performer, another dish) shows it beside its day.
+    const own = entry.imageUrl && entry.imageUrl !== usualPicture ? `<img src="${escape(entry.imageUrl)}" alt="" loading="lazy" decoding="async">` : "";
+    const tickets = entry.tickets?.url && !entry.tickets.membersOnly ? ` <a href="${escape(entry.tickets.url)}" aria-label="${escape(`${entry.tickets.label || words.tickets}: ${label}`)}">${escape(entry.tickets.label || words.tickets)}</a>` : "";
+    return `<li>${own}<time datetime="${escape(entry.startAt)}">${link}</time>${named}${tickets}</li>`;
+  };
+  // A series with more dates than the five shown folds every one still to come under them, so a visitor can see them all
+  // without a long list above the parts (events deep dive, Dec 16, walk E3): up to the calendar file's 60 in all.
+  const folded = series ? coming.slice(after.length, EVENT_PAGE_LIMITS.calendarDates) : [];
+  const allDates = folded.length ? `<details class="ww-event-all-dates"><summary>${escape(words.moreN.replace("{n}", String(folded.length)))}</summary><ul>${folded.map(dateItem).join("")}</ul></details>` : "";
   const nextDates = owner ? `<section class="ww-event-next" aria-labelledby="ww-event-next"><h2 id="ww-event-next">${escape(words.next)}</h2>`
-    + (after.length ? `<ul>${after.map((entry) => {
-      const label = shortDay(entry, language);
-      const link = entry.path ? `<a href="${escape(entry.path)}">${escape(label)}</a>` : escape(label);
-      const named = entry.title !== (owner.title || title) ? ` <span>${escape(entry.title)}</span>` : "";
-      // A date with a picture of its own (another performer, another dish) shows it beside its day.
-      const own = entry.imageUrl && entry.imageUrl !== usualPicture ? `<img src="${escape(entry.imageUrl)}" alt="" loading="lazy" decoding="async">` : "";
-      const tickets = entry.tickets?.url && !entry.tickets.membersOnly ? ` <a href="${escape(entry.tickets.url)}" aria-label="${escape(`${entry.tickets.label || words.tickets}: ${label}`)}">${escape(entry.tickets.label || words.tickets)}</a>` : "";
-      return `<li>${own}<time datetime="${escape(entry.startAt)}">${link}</time>${named}${tickets}</li>`;
-    }).join("")}</ul>` : `<p>${escape(words.none)}</p>`)
+    + (after.length ? `<ul>${after.map(dateItem).join("")}</ul>` : `<p>${escape(words.none)}</p>`)
+    + allDates
     + `${!series && owner.path ? `<p><a href="${escape(owner.path)}">${escape(owner.title || title)}</a></p>` : ""}</section>` : "";
   // Each date carries what it shows, already resolved (a date's own menu in place of the usual one, a hidden slot gone).
   const partList = series ? series.parts : event.parts;

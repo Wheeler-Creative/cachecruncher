@@ -237,6 +237,18 @@ async function serveMedia(request, env, url) {
   return new Response(object.body, { headers });
 }
 
+// A stored file under /images/ or /media/, else the website's own page at that address. Brooke Arnold's Wix site has a
+// MEDIA page at /media, copied to public/media/, and her copy answered it "Not found" from storage (Dec 16 2026): every
+// address under these two went to storage, so the page was never reached. A stored file is served exactly as before.
+async function serveStoredOrPage(request, env, ctx, url) {
+  const stored = url.pathname.startsWith("/images/") ? await serveImage(request, env, ctx, url) : await serveMedia(request, env, url);
+  if (stored.status !== 404 || !env.ASSETS) return stored;
+  const page = await env.ASSETS.fetch(request);
+  if (!page.ok) return stored;
+  stored.body?.cancel().catch(() => {});
+  return page;
+}
+
 async function serveInstagramFeed(env) {
   if (!env.MEDIA) return Response.json({ connected: false, items: [] }, { headers: { "cache-control": "public, max-age=60" } });
   const object = await env.MEDIA.get(INSTAGRAM_FEED_KEY);
@@ -2941,8 +2953,7 @@ const siteRequestHandler = {
       const pendingSource = !managedEvent && PENDING_COLLECTION_SOURCES[productRoute];
       if (pendingSource && new URL(pendingSource).host !== url.host) return Response.redirect(pendingSource, 302);
     }
-    if (url.pathname.startsWith("/images/")) return serveImage(request, env, ctx, url);
-    if (url.pathname.startsWith("/media/")) return serveMedia(request, env, url);
+    if (url.pathname.startsWith("/images/") || url.pathname.startsWith("/media/")) return serveStoredOrPage(request, env, ctx, url);
     if (url.pathname === "/favicon.ico" && FAVICON_MEDIA_PATH) {
       const icon = await env.ASSETS.fetch(request);
       if (icon.ok) return icon;
