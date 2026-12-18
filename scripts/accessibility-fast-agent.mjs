@@ -314,6 +314,43 @@ const POSITIONAL = /:nth-(?:child|of-type|last-child|last-of-type)\([^)]*\)/g;
 // Faded text no colour can make readable has its own fade lifted (readableTextColour), always with !important: an
 // opacity that stays below 1 would leave the repair writing the same rule every round.
 const ALLOWED_DECLARATION = /^(?:(?:background-)?color: #[0-9a-f]{6}(?: !important)?|opacity: 1 !important|text-decoration: underline !important)$/;
+// A focus ring the keyboard walk proved (scripts/build/keyboard-accessibility.mjs provenRing), on a focus state only.
+// The focus ring the keyboard walk proves (scripts/build/keyboard-accessibility.mjs ringDeclarations): plain, strong, or
+// drawn inside the element, in one colour or two-tone. Only on a :focus-visible selector.
+export const RING_DECLARATION = /^(?:outline: 2px solid #[0-9a-f]{6}|outline-offset: (?:2px|-4px)|box-shadow: (?:inset )?0 0 0 2px #ffffff)(?: !important)?$/;
+// The element's own :focus-visible, or the picture inside a link while the link has focus (the walk's fourth try).
+export const RING_SELECTOR = /:focus-visible(?: (?:img|video|svg))?$/;
+const isRing = (rule) => RING_DECLARATION.test(String(rule?.declaration || "")) && RING_SELECTOR.test(String(rule?.selector || ""));
+
+// The two-tone ring (a dark outline and a light line inside it), which shows on any ground by construction: kept as strong
+// and as far inside as the rings it stands for. -> its declarations
+export function twoToneRing(declarations = []) {
+  const force = declarations.some((declaration) => /!important$/.test(declaration)) ? " !important" : "";
+  const inside = declarations.some((declaration) => /^outline-offset: -4px/.test(declaration));
+  return [`outline: 2px solid #000000${force}`, `outline-offset: ${inside ? "-4px" : "2px"}${force}`, `box-shadow: ${inside ? "inset " : ""}0 0 0 2px #ffffff${force}`];
+}
+
+// The rings several pages proved, each selector's once. The walk's selector can name another element on another page,
+// on another ground: where pages proved different rings for it, it is given the two-tone ring, which shows on both, so
+// no page's ring is written over another's and nothing swings back and forth between nights.
+export function agreedRings(rules = []) {
+  const byPlace = new Map();
+  for (const rule of rules || []) {
+    if (!isRing(rule) || String(rule.selector).includes("\\")) continue;
+    const place = byPlace.get(rule.selector) || new Map();
+    const property = rule.declaration.split(":")[0];
+    place.set(property, new Set([...(place.get(property) || []), rule.declaration]));
+    byPlace.set(rule.selector, place);
+  }
+  return [...byPlace].flatMap(([selector, place]) => {
+    const agreed = [...place.values()].every((declarations) => declarations.size === 1);
+    const declarations = agreed ? [...place.values()].map(([declaration]) => declaration) : twoToneRing([...place.values()].flatMap((set) => [...set]));
+    return declarations.map((declaration) => ({ selector, declaration, rule: "keyboard-focus-visible", proved: true }));
+  });
+}
+
+const allowedRule = (rule) => ALLOWED_DECLARATION.test(String(rule?.declaration || ""))
+  || isRing(rule);
 // A declaration that changes how one place's text looks, and so must name that place (specificEnough, reachesWholeClass).
 const PLACED_DECLARATION = /^(?:(?:background-)?color|opacity):/;
 
@@ -519,6 +556,7 @@ function linkRules(violations) {
 // first colour they asked for that leaves none of that text worse is written, and none is written when no colour can.
 export function consolidateOverrideRules(rules = []) {
   const groups = new Map();
+  const rings = agreedRings(rules);
   for (const rule of rules || []) {
     if (!rule || !ALLOWED_DECLARATION.test(String(rule.declaration || ""))) continue;
     const key = `${rule.selector}\u0000${rule.declaration.split(":")[0]}`;
@@ -573,7 +611,7 @@ export function consolidateOverrideRules(rules = []) {
   }
   // A lifted fade belongs to the colour chosen with it: where the floor wrote no colour, the opacity is not written either.
   const coloured = new Set(written.filter((rule) => declaredColour(rule.declaration)).map((rule) => rule.selector));
-  return written.filter((rule) => !/^opacity:/.test(rule.declaration) || !rule.measured || coloured.has(rule.selector));
+  return [...written.filter((rule) => !/^opacity:/.test(rule.declaration) || !rule.measured || coloured.has(rule.selector)), ...rings];
 }
 
 export function accessibilityOverrideRules(violations = []) {
@@ -594,7 +632,10 @@ export function mergeOverrideRules(css, rules = []) {
   if (block) {
     for (const line of source.slice(start + OVERRIDES_START.length, end).split("\n")) {
       const match = /^(.+?) \{ (.+?); \}$/.exec(line.trim());
-      if (match) existing.set(`${match[1]}\u0000${match[2].split(":")[0]}`, { selector: match[1], declaration: match[2] });
+      if (!match) continue;
+      // A ring line holds every selector that takes that ring (written grouped, below): each is its own entry here.
+      const selectors = RING_DECLARATION.test(match[2]) && RING_SELECTOR.test(match[1]) ? match[1].split(/,\s+/) : [match[1]];
+      for (const selector of selectors) existing.set(`${selector}\u0000${match[2].split(":")[0]}`, { selector, declaration: match[2] });
     }
   }
   const changed = [];
@@ -602,8 +643,34 @@ export function mergeOverrideRules(css, rules = []) {
   // measured on worse is refused here as well (neverWorse), and the fade lifted with it stays.
   const refused = new Set((rules || []).filter((rule) => declaredColour(rule?.declaration) && Array.isArray(rule.measured) && rule.measured.length
     && !neverWorse(declaredColour(rule.declaration), rule.measured, { opaque: Boolean(rule.opaque) })).map((rule) => rule.selector));
+  // A ring in another colour than the one already written for the same selector was proved on another page (the selector
+  // names another element there): the two-tone ring is written instead, which shows on both, and stays.
+  const incoming = new Map();
+  for (const rule of rules || []) if (isRing(rule)) incoming.set(rule.selector, [...(incoming.get(rule.selector) || []), rule.declaration]);
+  const outlineOf = (declarations) => declarations.find((declaration) => /^outline: /.test(declaration))?.replace(/ !important$/, "") || "";
+  for (const [selector, declarations] of incoming) {
+    const before = [...existing.values()].filter((entry) => entry.selector === selector && isRing(entry)).map((entry) => entry.declaration);
+    // Once two-tone, a selector stays two-tone (as strong and as far inside as anything proved for it since).
+    const twoTone = before.some((declaration) => /^box-shadow:/.test(declaration));
+    if (twoTone || (outlineOf(before) && outlineOf(declarations) && outlineOf(before) !== outlineOf(declarations))) {
+      const both = twoToneRing([...before, ...declarations]);
+      rules = [...(rules || []).filter((rule) => !(isRing(rule) && rule.selector === selector)), ...both.map((declaration) => ({ selector, declaration }))];
+    }
+  }
+  // A selector's ring is replaced whole: a ring proved strong or two-tone tonight leaves no line of last night's behind.
+  const ringsNow = new Map();
+  let replacedRings = 0;
   for (const rule of rules || []) {
-    if (!isSafeOverrideSelector(rule?.selector) || !ALLOWED_DECLARATION.test(String(rule?.declaration || ""))) continue;
+    if (isRing(rule) && isSafeOverrideSelector(rule.selector)) ringsNow.set(rule.selector, [...(ringsNow.get(rule.selector) || []), rule.declaration.split(":")[0]]);
+  }
+  for (const [key, entry] of [...existing]) {
+    if (ringsNow.has(entry.selector) && isRing(entry) && !ringsNow.get(entry.selector).includes(entry.declaration.split(":")[0])) {
+      existing.delete(key);
+      replacedRings += 1;
+    }
+  }
+  for (const rule of rules || []) {
+    if (!isSafeOverrideSelector(rule?.selector) || !allowedRule(rule)) continue;
     // Rules from an earlier builder may still name a whole generated class; they are not written.
     if (PLACED_DECLARATION.test(rule.declaration) && reachesWholeClass(rule.selector)) continue;
     if (recolours(rule)) continue;
@@ -624,8 +691,16 @@ export function mergeOverrideRules(css, rules = []) {
     // a block holding only such rules is cleaned even when nothing new is written).
     else if (recolours(rule)) { existing.delete(key); removed.push(rule); }
   }
-  if (!changed.length && !removed.length) return { css: source, changed, removed };
-  const lines = [OVERRIDES_START, ...[...existing.values()].map((rule) => `${rule.selector} { ${rule.declaration}; }`), OVERRIDES_END];
+  if (!changed.length && !removed.length && !replacedRings) return { css: source, changed, removed };
+  // Rings that are the same declaration are one line, every selector that takes it listed, so the block stays small.
+  const grouped = new Map();
+  const written = [];
+  for (const rule of existing.values()) {
+    if (!isRing(rule)) { written.push(`${rule.selector} { ${rule.declaration}; }`); continue; }
+    if (!grouped.has(rule.declaration)) { grouped.set(rule.declaration, []); written.push(rule.declaration); }
+    grouped.get(rule.declaration).push(rule.selector);
+  }
+  const lines = [OVERRIDES_START, ...written.map((line) => (grouped.has(line) ? `${grouped.get(line).join(", ")} { ${line}; }` : line)), OVERRIDES_END];
   const before = block ? source.slice(0, start) : `${source.replace(/\s*$/, "")}\n\n`;
   const after = block ? source.slice(end + OVERRIDES_END.length) : "\n";
   return { css: `${before}${lines.join("\n")}${after}`, changed, removed };

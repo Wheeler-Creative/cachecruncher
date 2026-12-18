@@ -24,7 +24,7 @@ export const CUSTOMER_RUNTIME_VERSION = 13;
 // booking page; 2 the booking page in the website's own look and the pages' booking places; 3 the seat map modules the
 // booking page loads for an event with assigned seats (scheduler/seat-map.js, scheduler/seat-picker.js). The platform asks a
 // website below the current version to update itself the first time bookings are saved (src/worker.js ensureRuntime).
-export const SCHEDULER_RENDER_VERSION = 3;
+export const SCHEDULER_RENDER_VERSION = 4;
 const privateHeaders = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-robots-tag': 'noindex, nofollow', 'x-content-type-options': 'nosniff' };
 const escape = text => String(text).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const origins = ['https://jaybirddigital.com', 'https://dev.jaybirddigital.com', 'https://wheelerswebsites-staging.jaybirddigital.workers.dev'];

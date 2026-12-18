@@ -783,7 +783,7 @@ export function stylesheetIssues(css) {
 const A11Y_OVERRIDES = /\/\* ww-a11y-overrides:(?!end)[^*]*\*\/([\s\S]*?)\/\* ww-a11y-overrides:end \*\//g;
 // What a line in that block may be: the repair rewrites the block from lines of exactly this shape, and
 // anything else in it is dropped the next time it runs.
-const OVERRIDE_LINE = /^[^{}]+ \{ (?:background-color|border-color|color|outline(?:-[a-z]+)?|text-decoration(?:-[a-z]+)?): [^;{}]{1,80}; \}$/;
+const OVERRIDE_LINE = /^[^{}]+ \{ (?:background-color|border-color|box-shadow|color|outline(?:-[a-z]+)?|text-decoration(?:-[a-z]+)?): [^;{}]{1,80}; \}$/;
 
 // A line added to that block styles a state of something the repair forced, which is what its forced colour
 // would otherwise swallow. Any other selector would make the block a place to force a colour anywhere, uncounted.
@@ -829,6 +829,51 @@ const IMPORTANT_HELP = "Write the rule without it. If the colour you need to cha
   + "stylesheet (between the ww-a11y-overrides comments), read that block: delete the line that forces it and give the normal rule a colour with "
   + "enough contrast, or add the state you need (hover, focus) inside the block as one line in the same form.";
 
+// FOCUS IS NEVER TAKEN AWAY WITH NOTHING TO SHOW IT (Dec 17, owner's yes: a rule for websites is one the migrator,
+// builder and editor enforce). The editor is refused such a write here; a new website or a copy is walked with Tab
+// when its preview is checked and given a proven ring where focus shows nothing (build-handler-qa.mjs), the same
+// coded repair the nightly check makes for a live website. The accessibility check found keyboard focus with no ring on IOFMA, careerhunter and
+// haltthehate, each a rule like `a:focus { outline: none }`. A rule whose selector is a focus state (not the mouse-only
+// `:focus:not(:focus-visible)`) and that sets the outline to none or 0, with nothing else in the same rule to show focus
+// (a box-shadow, border, background, underline or colour), is one. -> its selectors, as written.
+const FOCUS_STATE = /:focus(?:-visible)?(?![\w-])/;
+const MOUSE_ONLY = /:focus:not\(\s*:focus-visible\s*\)/;
+const NO_OUTLINE = /^\s*outline(?:-style|-width)?\s*:\s*(?:none|0(?:px)?)\s*(?:!\s*important\s*)?$/i;
+const SHOWS_FOCUS = /^\s*(?:box-shadow|border(?:-[a-z]+)*|background(?:-color)?|text-decoration(?:-[a-z]+)*|color|outline-color)\s*:/i;
+// A focus state of the element itself: in its last compound selector and not inside :not(), never :focus-within (a container
+// whose focused child shows its own ring). Mouse-only patterns are not keyboard focus: :focus:not(:focus-visible), the
+// polyfill's :focus:not(.focus-visible), and an attribute that says the pointer is a mouse ([data-whatintent=mouse]).
+const keyboardFocusPart = (part) => {
+  const last = part.split(/\s*[>+~]\s*|\s+/).filter(Boolean).at(-1) || "";
+  const own = last.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, "");
+  return FOCUS_STATE.test(own) && !/:focus-within/.test(own) && !MOUSE_ONLY.test(last) && !/:not\([^)]*focus/i.test(last) && !/mouse/i.test(part);
+};
+const removesFocus = (selector, body) => {
+  const parts = splitSelectors(selector);
+  if (!parts.length || !parts.every(keyboardFocusPart)) return false;
+  const declarations = body.split(";").filter((entry) => entry.trim());
+  return declarations.some((entry) => NO_OUTLINE.test(entry))
+    && !declarations.some((entry) => SHOWS_FOCUS.test(entry) && !/:\s*(?:none|0|transparent|initial|unset)\s*$/i.test(entry));
+};
+const splitSelectors = (selector) => String(selector || "").split(",").map((part) => part.replace(/\s+/g, " ").trim()).filter(Boolean);
+export function focusRemovals(css) {
+  const found = [];
+  const source = String(css || "").replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const [, prelude, body] of source.matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
+    const selector = prelude.replace(/\s+/g, " ").trim();
+    if (selector.startsWith("@") || !removesFocus(selector, body)) continue;
+    found.push(selector);
+  }
+  return found;
+}
+// The words of the limit "style.focus-hidden" in src/core/page-limits.js, which the assistant is told; this file is copied
+// into customer websites and cannot import it, so page-limits.test.mjs holds the two equal.
+// One line of a proven focus ring in the accessibility block: selectors that each end :focus-visible (or name the picture
+// inside a focused link, the walk's fourth try), and one of the ring's
+// declarations (scripts/accessibility-fast-agent.mjs RING_DECLARATION, the same forms).
+const RING_LINE = /^(?:[^{},]+:focus-visible(?: (?:img|video|svg))?)(?:, [^{},]+:focus-visible(?: (?:img|video|svg))?)* \{ (?:outline: 2px solid #[0-9a-f]{6}|outline-offset: (?:2px|-4px)|box-shadow: (?:inset )?0 0 0 2px #ffffff)(?: !important)?; \}$/;
+export const FOCUS_HELP = "A keyboard user can no longer see where they are on the page. Instead: keep the outline, or show focus another way in the same rule (a box-shadow, a border or a background).";
+
 // What an edit made worse in a stylesheet, compared with how it was.
 //
 // This used to compare the two files' issue lists as text, and the !important issue carries its count. Any
@@ -853,23 +898,29 @@ export function stylesheetRegressions(before, after) {
   const malformed = fresh.find((line) => !OVERRIDE_LINE.test(line));
   if (malformed) {
     issues.push("the accessibility block takes one rule per line, written exactly as \"selector { color: #rrggbb !important; }\" "
-      + `(colour, background colour, border colour, outline or text decoration only); this line is not: ${malformed.slice(0, 160)}`);
+      + `(colour, background colour, border colour, outline, box-shadow or text decoration only); this line is not: ${malformed.slice(0, 160)}`);
   }
   // The same selector with another value is still the repair's rule; a selector the block did not have is new.
   const selectorOf = (line) => line.slice(0, Math.max(0, line.indexOf("{"))).replace(/\s+/g, " ").trim();
   const forced = new Set(was.lines.map(selectorOf));
-  const stateless = fresh.find((line) => OVERRIDE_LINE.test(line) && !forced.has(selectorOf(line)) && !stylesStatesOnly(line));
+  // A focus ring the platform proved (accessibility-fast-agent.mjs RING_DECLARATION) is the block's own kind of line, on any
+  // element's :focus-visible: the editor writes it as given when the repair joins the owner's change.
+  const ringLine = (line) => RING_LINE.test(line);
+  const stateless = fresh.find((line) => OVERRIDE_LINE.test(line) && !ringLine(line) && !forced.has(selectorOf(line)) && !stylesStatesOnly(line));
   if (stateless) {
     issues.push("a line added to the accessibility block may only style a state (hover, focus, focus-visible, focus-within, active or visited) "
       + `of what the block already forces; this one styles something else: ${stateless.slice(0, 160)}. Give that element its colour in a normal rule, without !important`);
   }
   const forcedElements = was.lines.flatMap(lineSelectors).map(withoutStates);
-  const unrelated = fresh.find((line) => OVERRIDE_LINE.test(line) && !forced.has(selectorOf(line)) && stylesStatesOnly(line)
+  const unrelated = fresh.find((line) => OVERRIDE_LINE.test(line) && !ringLine(line) && !forced.has(selectorOf(line)) && stylesStatesOnly(line)
     && !lineSelectors(line).every((selector) => forcedElements.some((element) => sameElement(withoutStates(selector), element))));
   if (unrelated) {
     issues.push("a state added to the accessibility block must be a state of something the block already forces; "
       + `nothing in the block forces what this one styles: ${unrelated.slice(0, 160)}. Give that element's state its colour in a normal rule, without !important`);
   }
+  const hiddenBefore = new Set(focusRemovals(was.authored));
+  const hidden = focusRemovals(now.authored).filter((selector) => !hiddenBefore.has(selector));
+  if (hidden.length) issues.push(`${hidden.length} rule(s) take away the focus outline with nothing else to show where focus is. The first is ${hidden[0].slice(0, 160)}. ${FOCUS_HELP}`);
   if (tokens(before) && !tokens(after)) issues.push("no design tokens in :root, so colours and spacing cannot be changed in one place");
   return issues;
 }

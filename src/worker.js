@@ -668,6 +668,15 @@ function projectShopCatalog(snapshot, params) {
       && Date.parse(row.catalog.orderCutoffAt) <= Date.now();
     return { ...productSalePrice(row), purchasable: row.purchasable && !closed, orderingClosed: Boolean(closed) };
   });
+  // A product the source priced as a range ($2.50 to $4.50) is marked, when it is the only option on sale of its product
+  // (its active ones, else all) and not itself on sale: every place that draws a price then reads the one mark.
+  const ofProduct = new Map();
+  for (const row of rows) ofProduct.set(row.sourceKey || row.id, [...(ofProduct.get(row.sourceKey || row.id) || []), row]);
+  for (const group of ofProduct.values()) {
+    const shown = group.some((row) => row.active) ? group.filter((row) => row.active) : group;
+    const only = shown.length === 1 ? shown[0] : null;
+    if (only && !only.onSale && Number.isSafeInteger(only.sourcePriceHigh) && Number.isSafeInteger(Number(only.priceAmount)) && only.sourcePriceHigh > Number(only.priceAmount)) only.sourceRange = true;
+  }
   const view = params.get("view");
   const visiblePaths = new Set(rows.map(row => row.sourcePath));
   const base = { ...snapshot, hiddenProductPaths: [...new Set([...(snapshot.hiddenProductPaths || []), ...expired.filter(row => !visiblePaths.has(row.sourcePath)).map(row => row.sourcePath)])], products: [], sourceProducts: [] };
@@ -732,7 +741,7 @@ function projectShopCatalog(snapshot, params) {
   if (category !== "*") rows = rows.filter((row) => categoriesOf(row).some((value) => route(value) === route(category)));
   // The products a shopper looked at before (paths=<their pages' addresses>, newest first; docs/commerce/store-browsing-extras.md):
   // those products and no others, in the order asked for, whether or not they can be bought now.
-  const viewed = params.has("paths") ? String(params.get("paths") || "").split(",").slice(0, 24).map(route) : null;
+  const viewed = params.has("paths") ? String(params.get("paths") || "").split(",").slice(0, 200).map(route) : null;
   if (viewed) rows = rows.filter((row) => viewed.includes(route(row.sourcePath)));
   // A rolling window: only products whose order cutoff is the next one still open.
   let cutoffWindow = null;
@@ -855,6 +864,10 @@ function projectShopCatalog(snapshot, params) {
       if (variant.priceAmount == null || !Number.isFinite(Number(variant.priceAmount))) continue;
       const values = currencies.get(variant.currency) || []; values.push(Number(variant.priceAmount)); currencies.set(variant.currency, values);
     }
+    // One product the source priced as a range ($2.50 to $4.50) draws its range, unless it is on sale.
+    const sourceHigh = row.sourceRange === true ? row.sourcePriceHigh : null;
+    if (sourceHigh !== null) amounts.push(sourceHigh);
+    if (sourceHigh !== null) currencies.set(row.currency, [...(currencies.get(row.currency) || []), sourceHigh]);
     return { priceRanges: [...currencies].map(([currency, values]) => ({ currency, low: Math.min(...values), high: Math.max(...values) })),
       id: row.id, sourceKey: row.sourceKey, sourcePath: row.sourcePath, categoryPath: row.categoryPath,
       // The product's own picture where it keeps one apart from its options' (catalog.productImage), else its first row's.
@@ -868,6 +881,7 @@ function projectShopCatalog(snapshot, params) {
         return text.length > most ? text.slice(0, most).replace(/\s+\S*$/, "") + "…" : text;
       })() } : {}),
       priceAmount: amounts.length ? Math.min(...amounts) : null,
+      ...(sourceHigh !== null ? { sourceRange: true } : {}),
       ...(layout.details.length ? { details: Object.fromEntries(layout.details.map((name) => [name, [].concat(attributesOf(row)[name] ?? []).map(String).filter(Boolean)]).filter(([, values]) => values.length)) } : {}),
       priceHighAmount: amounts.length ? Math.max(...amounts) : null,
       regularPriceAmount: row.regularPriceAmount, onSale: displayed.some(variant => variant.onSale),
@@ -1090,7 +1104,11 @@ function renderProductTemplate(template, rows, context) {
     ? (selected.catalog?.saleType === "preorder" ? "Pre-order" : String(template.addLabel || "Add to cart"))
     : selected.catalog?.inStoreOnly === true ? "Available in our shop" : !selected.active ? "Unavailable" : "Sold out";
   const onSale = Boolean(selected.onSale) && selected.regularPriceAmount !== null && selected.regularPriceAmount !== undefined;
-  const price = money(selected.priceAmount);
+  // A product the source priced as a range shows both ends, unless it is on sale or has other options (the projection marks it, shop-catalog.js).
+  const language = String(options.language || "").slice(0, 2).toLowerCase();
+  const price = money(selected.priceAmount) && !onSale && selected.sourceRange === true && Number(selected.sourcePriceHigh) > Number(selected.priceAmount)
+    ? money(selected.priceAmount) + (language === "es" ? " a " : language === "tr" ? " – " : " to ") + money(selected.sourcePriceHigh)
+    : money(selected.priceAmount);
   const vendor = String(product.catalog?.brand || "");
   const page = String(options.origin || "") + String(options.path || "");
   const firstPicture = pictures[0] ? (local(pictures[0].url) && pictures[0].url.startsWith("/") ? String(options.origin || "") + pictures[0].url : pictures[0].url) : "";
@@ -1182,7 +1200,13 @@ function renderProductCardList(template, groups, context) {
       const crossed = Boolean(product.onSale) && regularAmount !== null && regularAmount !== undefined && Number(regularAmount) > Number(low)
         && (!(product.variantCount > 1) || product.regularShared === true);
       const picture = String(product.imageUrl || product.catalog?.images?.[0]?.url || "");
-      const price = low === null ? "" : (high !== null && high > low ? String(template.fromLabel || "From ") : "") + money(low);
+      // A product the source priced as a range shows both ends ("$2.50 to $4.50", "a" in Spanish, a dash in Turkish);
+      // one whose options cost different amounts is "From" its lowest.
+      const language = String(options.language || "").slice(0, 2).toLowerCase();
+      const join = language === "es" ? " a " : language === "tr" ? " – " : " to ";
+      const price = low === null ? "" : high !== null && high > low
+        ? (rows.length === 1 && product.sourceRange === true ? money(low) + join + money(high) : String(template.fromLabel || "From ") + money(low))
+        : money(low);
       const view = {
         index: String(index),
         key: String(product.id || product.sourceKey || index).replace(/[^\w-]/g, ""),
@@ -1811,7 +1835,10 @@ function storePriceMarkup(rows) {
   const amounts = rows.map((row) => row.priceAmount).filter((value) => value !== null && value !== undefined).map(Number).filter(Number.isFinite);
   if (!amounts.length) return "";
   const low = Math.min(...amounts), high = Math.max(...amounts);
-  const price = low === high ? storeMoneyText(low, product.currency) : storeMoneyText(low, product.currency) + " – " + storeMoneyText(high, product.currency);
+  // A product the source priced as a range reads "$2.50 to $4.50" (the projection marks it); options that differ keep the dash.
+  const sourceHigh = rows.length === 1 && product.sourceRange === true ? Number(product.sourcePriceHigh ?? product.priceHighAmount) : NaN;
+  const price = Number.isFinite(sourceHigh) && sourceHigh > low && storeMoneyText(sourceHigh, product.currency) ? storeMoneyText(low, product.currency) + " to " + storeMoneyText(sourceHigh, product.currency)
+    : low === high ? storeMoneyText(low, product.currency) : storeMoneyText(low, product.currency) + " – " + storeMoneyText(high, product.currency);
   if (!price) return "";
   const regular = rows.length === 1 && product.onSale && product.regularPriceAmount != null
     ? '<del>' + escapeStoreHtml(storeMoneyText(product.regularPriceAmount, product.currency)) + '</del> <span class="ww-store-sale-label">Sale · </span>' : "";
@@ -3397,6 +3424,7 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
       const picture = image ? '<img class="ww-store-image" src="'+escapeStoreHtml(image)+'" alt="'+title+'" loading="lazy">' : '';
       if (mode === "gallery") return '<article class="ww-store-card">'+picture+'<h2>'+title+'</h2>'+(product.summary ? '<p class="ww-store-summary">'+escapeStoreHtml(product.summary)+'</p>' : '')+'</article>';
       let price = ""; try { if (product.priceAmount != null) price = new Intl.NumberFormat("en",{style:"currency",currency:product.currency}).format(product.priceAmount / 10 ** new Intl.NumberFormat("en",{style:"currency",currency:product.currency}).resolvedOptions().maximumFractionDigits); } catch {}
+      if (price && product.sourceRange === true && product.sourcePriceHigh > product.priceAmount) try { const formatter = new Intl.NumberFormat("en",{style:"currency",currency:product.currency}); price += " to " + formatter.format(product.sourcePriceHigh / 10 ** formatter.resolvedOptions().maximumFractionDigits); } catch {}
       return '<article class="ww-store-card"><a href="'+path+'">'+picture+'<h2>'+title+'</h2></a>'+(price ? '<p>'+escapeStoreHtml(price)+'</p>' : '')+'</article>';
     }).join("");
     const modeAttribute = mode === "shop" ? "" : ' data-ww-store-mode="'+mode+'"';

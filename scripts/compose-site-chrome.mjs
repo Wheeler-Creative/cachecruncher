@@ -16855,6 +16855,39 @@ function tagChrome(html, { route: route2 = "/" } = {}) {
 function attribute(name, value) {
   return `${name}="${String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;")}"`;
 }
+function sameFieldsAsTheirOriginal(proposals) {
+  const twinOf = (node) => {
+    for (let step = node; step; step = step.parent) if (step.attribs?.["data-ww-phone-of"]) return step;
+    return null;
+  };
+  if (!proposals.some((proposal) => twinOf(proposal.node))) return;
+  const ids = new Map(proposals.map((proposal) => [proposal.node, proposal.node?.attribs?.[EDIT_ATTRIBUTE] || proposal.id]));
+  const elements = (node) => (node.children || []).filter((child) => child.type === "tag");
+  const insidePhoneCopy = (node) => {
+    for (let step = node; step; step = step.parent) if (step.attribs && "data-ww-phone-only" in step.attribs) return true;
+    return false;
+  };
+  const find2 = (node, id2) => {
+    if (node.attribs?.id === id2 && !insidePhoneCopy(node)) return node;
+    for (const child of elements(node)) {
+      const found = find2(child, id2);
+      if (found) return found;
+    }
+    return null;
+  };
+  for (const proposal of proposals) {
+    const twin = twinOf(proposal.node);
+    if (!twin) continue;
+    let root = twin;
+    while (root.parent) root = root.parent;
+    const path5 = [];
+    for (let step = proposal.node; step !== twin; step = step.parent) path5.unshift(elements(step.parent).indexOf(step));
+    let same = find2(root, twin.attribs["data-ww-phone-of"]);
+    for (const index of path5) same = same ? elements(same)[index] : null;
+    const id2 = same && (ids.get(same) || same.attribs?.[EDIT_ATTRIBUTE]);
+    if (id2) proposal.id = id2;
+  }
+}
 function afterTagName(node) {
   const start = node?.sourceCodeLocation?.startTag?.startOffset;
   if (typeof start !== "number" || !node.tagName) return -1;
@@ -16897,6 +16930,7 @@ function tagContent(html, { route: route2 = "/", styles = "", chromeOnly = false
     used.add(id2);
     return { ...proposal, id: id2 };
   });
+  sameFieldsAsTheirOriginal(proposals);
   const completions = [];
   const completed = /* @__PURE__ */ new Set();
   for (const proposal of all) {

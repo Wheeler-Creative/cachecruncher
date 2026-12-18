@@ -110,7 +110,7 @@ export function newsletterIssueDescription(issue, siteName = "") {
   return shorten([whose, own].filter(Boolean).join(" "), DESCRIPTION_MAX, { sentences: true });
 }
 
-export function composeNewsletterPage(shell, fragment, { title = "Newsletter", summary = "", origin, canonical = "" }) {
+export function composeNewsletterPage(shell, fragment, { title = "Newsletter", summary = "", origin, canonical = "", mainClass = "ww-newsletter-main" }) {
   // A home page without a title or a description tag of its own still gets the page's: added before its head closes.
   let titled = false, described = false;
   const response = new HTMLRewriter()
@@ -132,7 +132,7 @@ export function composeNewsletterPage(shell, fragment, { title = "Newsletter", s
       });
     } })
     .on("main", { element(element) {
-      element.setAttribute("class", "ww-newsletter-main");
+      element.setAttribute("class", mainClass);
       element.removeAttribute("style");
       element.setInnerContent(fragment.body, { html: true });
     } }).transform(shell);

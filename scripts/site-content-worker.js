@@ -34,6 +34,7 @@ import { POPUPS_RENDER_VERSION, activePopup, addPopup, parsePopups, popupAsset }
 import { FAQ_PAGE_PATH, FAQ_RENDER_VERSION, addFaqs, parseFaqs, serveFaqPage } from "./faq-site.js";
 import { SIGNUPS_RENDER_VERSION, addSignupForm, parseSignups, signupAsset } from "./signups-site.js";
 import { MESSAGES_RENDER_VERSION, addMessagesBox, messagesAsset, parseMessages, serveMessagesApi } from "./messages-site.js";
+import { PDF_PAGES_PREFIX, parsePdfPages, pdfPagePath, replacePdfLinks, servePdfPage } from "./pdf-pages-site.js";
 import { JOIN_PREFIX, SIGNUP_FORMS_RENDER_VERSION, addSignupForms, parseSignupForms, serveJoinConfirm, serveJoinPage, signupFormsAsset, signupFormsFor } from "./signup-forms-site.js";
 import { CUSTOMER_RUNTIME_VERSION, SCHEDULER_RENDER_VERSION, addCustomerAccountNav, customerAccountRoute, customerAccountSnapshot, partnerApiRoute, webAppRoute, webAppSnapshot, addWebAppEntry } from './site-customer-runtime.js';
 
@@ -203,7 +204,9 @@ export function schedulerSnapshot(text, siteId, portalOrigin = "https://jaybirdd
     if (value.enabled !== true || !["https://jaybirddigital.com", "https://dev.jaybirddigital.com", "https://wheelerswebsites-staging.jaybirddigital.workers.dev"].includes(portalOrigin)
       || url.origin !== portalOrigin || url.pathname !== "/booking"
       || url.searchParams.get("id") !== siteId || [...url.searchParams.keys()].some(key => key !== "id")) return null;
-    return { bookingUrl: url.href };
+    // menu: false = the bookings include nothing booked from the menu (src/scheduler/context.js bookingInMenu); a snapshot
+    // published before that field existed has none and keeps the Book now item.
+    return value.menu === false ? { bookingUrl: url.href, menu: false } : { bookingUrl: url.href };
   } catch { return null; }
 }
 // The platform's own booking page, for a website that cannot draw the booking page into its own pages (no <main> on
@@ -237,10 +240,13 @@ export function applyBookingPlaces(response, snapshot) {
 // The Book now link takes the class of the menu's own links (never the brand link's, which came first in the header
 // and dressed Book now as a second brand on Heal, 2026-10-31), so it reads as one more menu item.
 export function addSchedulerNav(response, snapshot) {
-  if (!snapshot || typeof HTMLRewriter === "undefined") return response;
+  if (!snapshot || snapshot.menu === false || typeof HTMLRewriter === "undefined") return response;
   let header = "pending", content = false, menu = false, linked = false, itemClass = "", linkClass = "", linkSeen = false;
+  // A class that marks a folder or dropdown is never copied: the website's menu script reads a <details> in every item
+  // with it, and a Book now item has none (Roosevelt, 2026-12-17).
   const cleanClass = value => String(value || "").split(/\s+/).filter(token => /^[a-zA-Z0-9_-]+$/.test(token)
-    && !["active", "current", "selected", "is-active", "is-current"].includes(token)).join(" ");
+    && !["active", "current", "selected", "is-active", "is-current"].includes(token)
+    && !/folder|dropdown|submenu|has-children|has-submenu/i.test(token)).join(" ");
   const link = () => `<a${linkClass ? ` class="${linkClass}"` : ""} href="/_booking/" data-ww-booking-link>Book now</a>`;
   return new HTMLRewriter().on("main, article", { element() { content = true; } })
     .on("header", { element(element) {
@@ -550,6 +556,14 @@ export function withSiteContent(handler, options = {}) {
   const readAccounts = siteContentReader({ ...options, key: siteId ? `site-integrations/${siteId}/customer-accounts.json` : "" });
   const readWebApp = siteContentReader({ ...options, key: siteId ? `site-integrations/${siteId}/web-app.json` : "" });
   const readNewsletter = siteContentReader({ ...options, key: siteId ? `site-integrations/${siteId}/newsletter.json` : "" });
+  // Every PDF on the website as a page of its own (public/pdf-pages-site.js, src/media/pdf-pages-store.js).
+  const readPdfPages = siteContentReader({ ...options, key: siteId ? `site-integrations/${siteId}/pdf-pages.json` : "" });
+  let pdfPagesMemo = { text: null, index: parsePdfPages("") };
+  const pdfPagesFor = async (env) => {
+    const text = siteId ? await readPdfPages(env).catch(() => "") : "";
+    if (text !== pdfPagesMemo.text) pdfPagesMemo = { text, index: parsePdfPages(text) };
+    return pdfPagesMemo.index;
+  };
   const readSecurity = siteContentReader({ ...options, key: siteId ? `site-integrations/${siteId}/security.json` : "" });
   const readPageDates = siteContentReader({ ...options, key: siteId ? `site-integrations/${siteId}/page-dates.json` : "" });
   const readTags = siteContentReader({ ...options, key: siteId ? `site-integrations/${siteId}/tags.json` : "" });
@@ -688,7 +702,7 @@ export function withSiteContent(handler, options = {}) {
       // A request reads up to a dozen small snapshots below, each one when its turn comes. On a quiet website, where the
       // 20-second cache has run out, that was 1-2 seconds before the first byte of every page (Career Hunter,
       // 2026-10-23). They are read together first, so the turns below find them cached: one read's wait, not twelve.
-      if (siteId) await Promise.all([read, readAccounts, readScheduler, readNewsletter, readWebApp, readPopups, readFaqs, readSignups, readMessages, readCollections, readEvents, readImages, readSecurity, readTags]
+      if (siteId) await Promise.all([read, readAccounts, readScheduler, readNewsletter, readWebApp, readPopups, readFaqs, readSignups, readMessages, readCollections, readEvents, readImages, readSecurity, readTags, readPdfPages]
         .map((reader) => reader(env).catch(() => null)));
       // The platform's records beside a site's pictures (meta/media-usage.json and the build's folders) are not served.
       if (internalMediaRequest(request)) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
@@ -752,6 +766,15 @@ export function withSiteContent(handler, options = {}) {
           siteName: newsletterSiteName(newsletter)
         });
         if (response && !resolvable(response)) return response;
+      }
+      if (siteId && !response && new URL(request.url).pathname.startsWith(PDF_PAGES_PREFIX)) {
+        const bucket = env?.[options.binding || "MEDIA"];
+        const page = await servePdfPage(request, await pdfPagesFor(env), {
+          readBody: async (slug) => (await bucket?.get(`site-integrations/${siteId}/pdf-pages/${slug}.html`))?.text() || "",
+          shell: (path = "/") => handler.fetch(new Request(new URL(path, request.url), { headers: request.headers }), env, ctx),
+          language: options.language || "en"
+        }).catch(() => null);
+        if (page) return page;
       }
       // The platform reads a page as the website wrote it: no list drawn at its address, in its menu or in its cards.
       const asWritten = request.headers.get("x-ww-as-written") === "1";
@@ -822,7 +845,10 @@ export function withSiteContent(handler, options = {}) {
             ...(events.page?.path ? [events.page.path] : []),
             ...(events.enabled ? eventPagePaths(await eventPagesFor(env).catch(() => null)) : []),
             ...(faqs.page ? [FAQ_PAGE_PATH] : []),
-            ...(issues.length ? ["/newsletter/", ...issues.map((issue) => newsletterPath(issue.id))] : [])
+            ...(issues.length ? ["/newsletter/", ...issues.map((issue) => newsletterPath(issue.id))] : []),
+            // A page whose PDF could not be read, or that the website no longer links, is not offered to search.
+            ...(siteId ? (await pdfPagesFor(env).catch(() => parsePdfPages(""))).pages
+              .filter((page) => page.status !== "unreadable" && !page.unlinked).map((page) => pdfPagePath(page.slug)) : [])
           ];
           const dates = siteId ? await readPageDates(env).catch(() => "") : "";
           const listed = addSitemapDates(addSitemapPages(collectionSitemap(text, collections, origin), served, origin), dates);
@@ -872,6 +898,12 @@ export function withSiteContent(handler, options = {}) {
       if (siteId) response = replaceNewsletterPdfs(response, new URL(request.url).origin, publishedNewsletters(await readNewsletter(env)), {
         bucket: env?.[options.binding || "MEDIA"], siteId, matches: pdfMatches
       });
+      // The platform's own readers (the newsletter import's PDF scan) read the links as the website wrote them.
+      if (siteId && request.headers.get("x-ww-as-written") !== "1") {
+        try {
+          response = replacePdfLinks(response, new URL(request.url).origin, await pdfPagesFor(env), { language: options.language || "en" });
+        } catch { /* the links as the website wrote them */ }
+      }
       const preview = previewFrom(request);
       // A pop-up never covers the page the owner is editing in the portal.
       if (siteId && !preview.highlight) {
