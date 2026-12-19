@@ -237,6 +237,52 @@ export function applyBookingPlaces(response, snapshot) {
       if (live) element.setAttribute("hidden", ""); else element.removeAttribute("hidden");
     } }).transform(response);
 }
+// FORMS FROM OTHER SERVICES. A form shown in a frame (JotForm, Typeform, Google Forms ...) arrives in a page by many paths: the
+// copy, the builder, the editor, the assistant's embed library. Each draws the frame inside a wrapper, and a wrapper left as a
+// video box (.embed-wide, 16:9) makes a form on a phone a 390 x 219 strip with the rest cut off (Halt the Hate's two forms,
+// 2026-12-17). So the one place every page passes, this one, marks a frame whose address is a form builder's, lets its wrapper
+// take the frame's height, and loads a small script that sets that height from the form's own message (JotForm's
+// "setHeight:<px>"). Until the form speaks, or for a form that never does, the frame is as tall as a phone's form usually is.
+// A video, a map or any other frame is not touched.
+export const FORM_FRAMES_PATH = "/_ww/form-frames.js";
+export const FORM_FRAMES_VERSION = 1;
+const FORM_FRAME_SRC = /^(?:https?:)?\/\/(?:[a-z0-9-]+\.)?(?:jotform\.com|typeform\.com|forms\.gle|tally\.so|airtable\.com\/embed|wufoo\.com\/forms|formstack\.com|hsforms\.com|formsite\.com|cognitoforms\.com|paperform\.co)(?:[/?#]|$)|^(?:https?:)?\/\/docs\.google\.com\/forms\//i;
+export const FORM_FRAMES_STYLE = "<style>.embed:has(>iframe[data-ww-form-frame]){aspect-ratio:auto!important;height:auto!important;padding:0!important}"
+  + "iframe[data-ww-form-frame]{display:block;width:100%!important;max-width:100%;border:0;height:var(--ww-form-h,780px)!important}"
+  + "@media(max-width:720px){iframe[data-ww-form-frame]{height:var(--ww-form-h,1500px)!important}}</style>";
+export const FORM_FRAMES_SOURCE = `(() => {
+  const frames = () => Array.from(document.querySelectorAll("iframe[data-ww-form-frame]"));
+  const heightOf = (data) => {
+    if (typeof data === "string") { const found = /^setHeight:(\\d{2,5})(?::|$)/.exec(data); return found ? Number(found[1]) : 0; }
+    if (data && typeof data === "object") { const value = Number(data.setHeight ?? data.frameHeight ?? data.height); return Number.isFinite(value) ? value : 0; }
+    return 0;
+  };
+  window.addEventListener("message", (event) => {
+    const height = Math.round(heightOf(event.data));
+    if (height < 100 || height > 20000) return;
+    for (const frame of frames()) if (frame.contentWindow === event.source) frame.style.setProperty("--ww-form-h", height + "px");
+  });
+})();
+`;
+export function formFrameAsset(request) {
+  if (!["GET", "HEAD"].includes(request.method) || new URL(request.url).pathname !== FORM_FRAMES_PATH) return null;
+  return new Response(request.method === "HEAD" ? null : FORM_FRAMES_SOURCE, {
+    headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "public, max-age=300, stale-while-revalidate=86400", "x-content-type-options": "nosniff" }
+  });
+}
+export function addFormFrames(response) {
+  if (typeof HTMLRewriter === "undefined" || !resolvable(response)) return response;
+  let found = false;
+  return new HTMLRewriter()
+    .on("iframe", { element(element) {
+      if (!FORM_FRAME_SRC.test(String(element.getAttribute("src") || element.getAttribute("data-src") || "").trim())) return;
+      found = true;
+      element.setAttribute("data-ww-form-frame", "");
+    } })
+    .on("body", { element(element) {
+      element.onEndTag((end) => { if (found) end.before(`${FORM_FRAMES_STYLE}<script src="${FORM_FRAMES_PATH}?v=${FORM_FRAMES_VERSION}" defer></script>`, { html: true }); });
+    } }).transform(response);
+}
 // The Book now link takes the class of the menu's own links (never the brand link's, which came first in the header
 // and dressed Book now as a second brand on Heal, 2026-10-31), so it reads as one more menu item.
 export function addSchedulerNav(response, snapshot) {
@@ -725,7 +771,8 @@ export function withSiteContent(handler, options = {}) {
       const scheduler = siteId ? schedulerSnapshot(await readScheduler(env).catch(() => null), siteId, env.PORTAL_ORIGIN || "https://jaybirddigital.com") : null;
       // The account pages, and the booking page in the website's own look (with or without customer accounts).
       response = await customerAccountRoute(request, env, { siteId, snapshot: accounts, scheduler, platformOrigin: env.PORTAL_ORIGIN || 'https://jaybirddigital.com',
-        shell: () => handler.fetch(new Request(new URL('/', request.url)), env, ctx) });
+        language: options.language || 'en', languagePrefixes: options.languagePrefixes || [],
+        shell: (page = '/') => handler.fetch(new Request(new URL(page, request.url)), env, ctx) });
       if (response && !resolvable(response)) return response;
       const booking = !response && schedulerEntry(request, scheduler);
       if (booking) return booking;
@@ -734,7 +781,7 @@ export function withSiteContent(handler, options = {}) {
         if (asset) return asset;
       }
       if (siteId) {
-        const asset = signupAsset(request);
+        const asset = signupAsset(request) || formFrameAsset(request);
         if (asset) return asset;
       }
       // Messages' box: its script, and its two calls carried to the platform.
@@ -876,6 +923,7 @@ export function withSiteContent(handler, options = {}) {
       try {
         // The pages' own Book buttons and request forms, as bookings are on or off right now.
         if (siteId && !asWritten) response = applyBookingPlaces(response, scheduler);
+        if (!asWritten) response = addFormFrames(response);
         response = addSchedulerNav(response, scheduler);
         response = addCustomerAccountNav(response, accounts, siteId);
         // The web app on the website's pages: its components, its sign-in button and its lists (webAppPagePlan).

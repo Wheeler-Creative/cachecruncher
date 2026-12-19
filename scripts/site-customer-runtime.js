@@ -22,15 +22,24 @@ import { composeCollectionPage } from './collection-pages-site.js';
 export const CUSTOMER_RUNTIME_VERSION = 13;
 // What a website's pages say they know about bookings (x-ww-scheduler): 1 the Book now menu link and the platform's
 // booking page; 2 the booking page in the website's own look and the pages' booking places; 3 the seat map modules the
-// booking page loads for an event with assigned seats (scheduler/seat-map.js, scheduler/seat-picker.js). The platform asks a
-// website below the current version to update itself the first time bookings are saved (src/worker.js ensureRuntime).
-export const SCHEDULER_RENDER_VERSION = 4;
+// booking page loads for an event with assigned seats (scheduler/seat-map.js, scheduler/seat-picker.js); 5 the booking page's words
+// in the website's language (booking.words.js, data-ww-lang, /<language>/_booking/) and the switched-off page that says how to
+// book. The platform asks a website below the current version to update itself the first time bookings are saved
+// (src/worker.js ensureRuntime).
+export const SCHEDULER_RENDER_VERSION = 5;
 const privateHeaders = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-robots-tag': 'noindex, nofollow', 'x-content-type-options': 'nosniff' };
 const escape = text => String(text).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const origins = ['https://jaybirddigital.com', 'https://dev.jaybirddigital.com', 'https://wheelerswebsites-staging.jaybirddigital.workers.dev'];
 // The booking page's bundle is the portal's: its modules and stylesheets are fetched from the platform origin by name.
+// This list ships inside each website's own Worker, so a name added here reaches a website only when that Worker updates
+// (most updates wait for the owner). A file already in this list must therefore never start importing a file that is not:
+// the website would answer 404 for the import and break sign-in and booking until it updated. Put shared code into a file
+// that is already here (the clock helpers are in scheduler-ui.js for this reason). scripts/scheduler/served-assets.test.mjs
+// pins today's list and fails on such an import. A file that is new (booking.words.js, render version 5) is loaded by the
+// served files only with a dynamic import() that falls back when the website answers 404 (public/booking.js loadWords).
 const assets = new Set(['customer-account.js', 'customer-account.css', 'customer-documents.js', 'member-door.js', 'member-door.css', 'member-door.words.js', 'customer-session.js', 'customer-login.js', 'guest-auth.js', 'vendor/supabase-js.mjs', 'scheduler-ui.js', 'booking.js', 'booking-ui.js', 'booking.css',
-  'booking-site.css', 'scheduler-intake.js', 'scheduler-policy.js', 'scheduler-policy-rules.js', 'scheduler.css', 'portal.css', 'jaybird-logo.png', 'scheduler/seat-map.js', 'scheduler/seat-picker.js', 'scheduler/seat-map.css']);
+  'booking-site.css', 'scheduler-intake.js', 'scheduler-policy.js', 'scheduler-policy-rules.js', 'scheduler.css', 'portal.css', 'jaybird-logo.png', 'scheduler/seat-map.js', 'scheduler/seat-picker.js', 'scheduler/seat-map.css',
+  'booking.words.js']);
 // ── Booking partners at the website's own address ──────────────────────────────────────────────────────────────────
 // An outside booking channel (docs/booking-partner-api.md) may call the platform's /booking/v1 or, with the same paths and
 // the same key, the property's own address: https://<website>/_booking-api/booking/v1/... . This hands the call to the
@@ -335,22 +344,109 @@ function privatePage(composed, { head = false } = {}) {
 // accounts; without them the page offers no sign-in (data-ww-accounts). It is never indexed. A website whose home
 // page has no <main> to draw it into gets null here, and the platform's own booking page answers instead
 // (site-content-worker.js schedulerEntry).
-function bookingPage(home, html, { siteId, accounts, origin, path, head }) {
+// THE BOOKING PAGE'S LANGUAGE is the website's own: the language prefix of the address (/es/_booking/), else the website's
+// main language (options.language of its Worker). It is never the visitor's browser's. A language the booking words do not
+// cover reads as English. The page carries it as data-ww-lang and <html lang>; the script loads the words for it.
+const BOOKING_LANGUAGES = ['en', 'tr', 'es', 'de', 'fr'];
+export function bookingLanguage(prefix, main) {
+  const tag = String(prefix || main || 'en').trim();
+  const code = tag.slice(0, 2).toLowerCase();
+  if (!BOOKING_LANGUAGES.includes(code)) return 'en';
+  return /^[a-z]{2}(?:-[A-Za-z0-9]{2,8})*$/i.test(tag) ? tag : code;
+}
+// What the switched-off page says, written here (not in booking.words.js) because the website writes it as the page is served.
+// [English, Turkish, Spanish (tú), German, French]; {business} is the website's name.
+const OFF_PHRASES = [
+  ['Book', 'Rezervasyon', 'Reservar', 'Buchen', 'Réserver'],
+  ['Loading…', 'Yükleniyor…', 'Cargando…', 'Wird geladen…', 'Chargement…'],
+  ['Online booking is not available on this website.', 'Bu web sitesinde çevrimiçi rezervasyon yapılamıyor.', 'La reserva en línea no está disponible en este sitio web.', 'Online-Buchungen sind auf dieser Website nicht möglich.', "La réservation en ligne n'est pas disponible sur ce site."],
+  ['To book, get in touch with {business}:', 'Rezervasyon için {business} ile iletişime geçin:', 'Para reservar, ponte en contacto con {business}:', 'Zum Buchen wenden Sie sich bitte an {business}:', 'Pour réserver, contactez {business} :'],
+  ['To book, get in touch:', 'Rezervasyon için iletişime geçin:', 'Para reservar, ponte en contacto:', 'Zum Buchen nehmen Sie bitte Kontakt auf:', 'Pour réserver, prenez contact :'],
+  ['Phone', 'Telefon', 'Teléfono', 'Telefon', 'Téléphone'],
+  ['Email', 'E-posta', 'Correo electrónico', 'E-Mail', 'E-mail'],
+  ['Address', 'Adres', 'Dirección', 'Adresse', 'Adresse'],
+  ['Back to the website', 'Web sitesine dön', 'Volver al sitio web', 'Zurück zur Website', 'Retour au site']
+];
+export const BOOKING_OFF_PHRASES = OFF_PHRASES;
+const offWord = (lang, phrase, business = '') => {
+  const at = BOOKING_LANGUAGES.indexOf(String(lang).slice(0, 2).toLowerCase());
+  const row = OFF_PHRASES.find(item => item[0] === phrase);
+  return (row?.[at >= 0 ? at : 0] || phrase).replace('{business}', business);
+};
+const plainText = (markup) => String(markup || '').replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<br\s*\/?>/gi, ', ').replace(/<[^>]*>/g, ' ')
+  .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#0?39;|&apos;/gi, "'")
+  .replace(/&#(\d{2,5});/g, (_, code) => String.fromCodePoint(Number(code))).replace(/\s+/g, ' ').replace(/\s+,/g, ',').replace(/,(?:\s*,)+/g, ',').trim();
+// How to reach the business, as the website's own home page already says it (its telephone and email links, its address element or
+// structured data) and its name; anything the page does not say is left out, never guessed.
+export function siteContact(html) {
+  const text = String(html || '');
+  const contact = { name: '', phone: null, email: null, address: '' };
+  const blocks = [];
+  for (const match of text.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+    try { const value = JSON.parse(match[1]); blocks.push(...(Array.isArray(value) ? value : [value, ...(Array.isArray(value?.['@graph']) ? value['@graph'] : [])])); } catch { /* not readable data */ }
+  }
+  const business = blocks.find(item => item && typeof item === 'object' && /Organization|Business|Hotel|Restaurant|Store|Inn|Salon|Spa/i.test(String(item['@type'] || '')));
+  const named = typeof business?.name === 'string' ? business.name : '';
+  const og = /<meta\b[^>]*property=["']og:site_name["'][^>]*content=["']([^"']+)["']/i.exec(text) || /<meta\b[^>]*content=["']([^"']+)["'][^>]*property=["']og:site_name["']/i.exec(text);
+  const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(text)?.[1] || '';
+  contact.name = plainText(named || og?.[1] || title.split(/\s+[|–—·]\s+|\s+-\s+/)[0]).slice(0, 80);
+  const tel = /<a\b[^>]*\bhref=["']tel:([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i.exec(text);
+  const number = tel ? decodeURIComponent(tel[1]).trim() : '';
+  if (/^\+?[\d\s().-]{7,25}$/.test(number)) contact.phone = { href: number.replace(/[\s().-]/g, ''), text: plainText(tel[2]).slice(0, 40) || number };
+  const mail = /<a\b[^>]*\bhref=["']mailto:([^"'?]+)[^"']*["']/i.exec(text);
+  const address = mail ? decodeURIComponent(mail[1]).trim() : '';
+  if (/^[^\s@<>"']+@[^\s@<>"']+\.[A-Za-z]{2,}$/.test(address)) contact.email = address;
+  const place = business?.address && typeof business.address === 'object' ? [business.address.streetAddress, business.address.addressLocality, business.address.addressRegion, business.address.postalCode].filter(part => typeof part === 'string' && part.trim()).join(', ') : '';
+  contact.address = plainText(/<address\b[^>]*>([\s\S]*?)<\/address>/i.exec(text)?.[1] || place).slice(0, 200);
+  return contact;
+}
+// THE SWITCHED-OFF BOOKING PAGE. With bookings off, the page does not load a calendar to say "unavailable" seconds later: the
+// website says at once how to book instead, with whatever contact details its home page gives, and a way home.
+function bookingOffBody({ siteId, accounts, lang, contact, home }) {
+  const say = (phrase) => offWord(lang, phrase, escape(contact.name));
+  const rows = [
+    contact.phone ? `<li>${say('Phone')}: <a href="tel:${escape(contact.phone.href)}">${escape(contact.phone.text)}</a></li>` : '',
+    contact.email ? `<li>${say('Email')}: <a href="mailto:${escape(contact.email)}">${escape(contact.email)}</a></li>` : '',
+    contact.address ? `<li>${say('Address')}: ${escape(contact.address)}</li>` : ''
+  ].join('');
+  return `<section class="ww-customer-account ww-booking ww-booking-off" data-ww-customer-site="${escape(siteId)}" data-ww-account-section="booking" data-ww-accounts="${accounts ? 'on' : 'off'}" data-ww-bookings="off" data-ww-lang="${escape(lang)}">`
+    + `<div class="ww-booking-head"><h1 id="title">${say('Book')}</h1><p id="intro">${say('Online booking is not available on this website.')}</p></div>`
+    + `<div id="content">${rows ? `<p>${contact.name ? say('To book, get in touch with {business}:') : say('To book, get in touch:')}</p><ul class="booking-off-contact">${rows}</ul>` : ''}<p><a href="${escape(home)}">${say('Back to the website')}</a></p></div><p id="status" role="status" aria-live="polite"></p></section>`;
+}
+function bookingPage(home, html, { siteId, accounts, origin, path, head, scheduler = true, lang = 'en', prefix = '' }) {
   const probe = siteButtonClass(html);
-  const body = `<section class="ww-customer-account ww-booking" data-ww-customer-site="${escape(siteId)}" data-ww-account-section="booking" data-ww-accounts="${accounts ? 'on' : 'off'}">`
-    + '<div class="ww-booking-head"><h1 id="title">Book</h1><p id="intro">Loading…</p></div>'
+  const off = !scheduler;
+  const headScript = '<link rel="stylesheet" href="/_account/assets/booking-site.css"><script type="module" src="/_account/assets/booking.js"></script>';
+  const words = !off && lang.slice(0, 2).toLowerCase() !== 'en' ? '<link rel="modulepreload" href="/_account/assets/booking.words.js">' : '';
+  if (off) {
+    const contact = siteContact(html);
+    const offHead = '<meta name="robots" content="noindex,nofollow"><link rel="stylesheet" href="/_account/assets/customer-account.css"><link rel="stylesheet" href="/_account/assets/booking.css">' + headScript;
+    return privatePage(withLanguage(composeCollectionPage(home, { head: offHead, body: bookingOffBody({ siteId, accounts, lang, contact, home: prefix ? `/${prefix}/` : '/' }) }, { title: offWord(lang, 'Book'), origin, canonical: new URL(path, origin).href, keepMain: true }), lang), { head });
+  }
+  const body = `<section class="ww-customer-account ww-booking" data-ww-customer-site="${escape(siteId)}" data-ww-account-section="booking" data-ww-accounts="${accounts ? 'on' : 'off'}" data-ww-lang="${escape(lang)}">`
+    + `<div class="ww-booking-head"><h1 id="title">${offWord(lang, 'Book')}</h1><p id="intro">${offWord(lang, 'Loading…')}</p></div>`
     + '<div id="content"></div><p id="status" role="status" aria-live="polite"></p>'
     + '<noscript>Enable JavaScript to book online.</noscript>'
     + (probe ? `<div hidden aria-hidden="true"><a class="${escape(probe)}" href="/_booking/" tabindex="-1" data-ww-booking-probe>Book</a></div>` : '')
     + '</section>';
   const headHtml = '<meta name="robots" content="noindex,nofollow"><link rel="stylesheet" href="/_account/assets/customer-account.css"><link rel="stylesheet" href="/_account/assets/booking.css">'
-    + '<link rel="stylesheet" href="/_account/assets/booking-site.css"><script type="module" src="/_account/assets/booking.js"></script>';
-  return privatePage(composeCollectionPage(home, { head: headHtml, body }, { title: 'Book', origin, canonical: new URL(path, origin).href, keepMain: true }), { head });
+    + words + headScript;
+  return privatePage(withLanguage(composeCollectionPage(home, { head: headHtml, body }, { title: offWord(lang, 'Book'), origin, canonical: new URL(path, origin).href, keepMain: true }), lang), { head });
 }
+// The page's <html lang>: the language the words are in, not the home page's it borrowed its frame from.
+const withLanguage = (response, lang) => {
+  const written = typeof HTMLRewriter === 'undefined' ? response : new HTMLRewriter().on('html', { element(element) { element.setAttribute('lang', lang); } }).transform(response);
+  // The words are not all ASCII: a home page that never said its encoding is read as UTF-8 here.
+  const headers = new Headers(written.headers), type = headers.get('content-type') || '';
+  if (/text\/html/i.test(type) && !/charset/i.test(type)) headers.set('content-type', 'text/html; charset=utf-8');
+  return new Response(written.body, { status: written.status, headers });
+};
 // `snapshot` is the customer-accounts snapshot (customerAccountSnapshot), `scheduler` the bookings one
 // (site-content-worker.js schedulerSnapshot). Either lets the website serve the booking page, its assets and the
 // guest booking API; the account pages and the account API need accounts.
-export async function customerAccountRoute(request, env, { siteId, snapshot, scheduler = null, shell, platformOrigin } = {}) {
+// language and languagePrefixes are the website's own (options.language and options.languagePrefixes of its Worker): the
+// booking page also answers at /<prefix>/_booking/ in that language.
+export async function customerAccountRoute(request, env, { siteId, snapshot, scheduler = null, shell, platformOrigin, language = 'en', languagePrefixes = [] } = {}) {
   const url = new URL(request.url), path = url.pathname;
   if ((!snapshot && !scheduler) || !origins.includes(platformOrigin)) return null;
   const reply = (message, status) => Response.json({ error: message }, { status, headers: privateHeaders });
@@ -408,7 +504,8 @@ export async function customerAccountRoute(request, env, { siteId, snapshot, sch
       return new Response(upstream.body, { status: upstream.status, headers: { ...privateHeaders, 'content-type': 'application/json; charset=utf-8' } });
     } catch { return reply('Your account is temporarily unavailable.', 503); }
   }
-  const booking = /^\/_booking\/?$/.test(path);
+  const prefix = (Array.isArray(languagePrefixes) ? languagePrefixes : []).find(code => typeof code === 'string' && code && (path === `/${code}/_booking` || path === `/${code}/_booking/`)) || '';
+  const booking = /^\/_booking\/?$/.test(path) || Boolean(prefix);
   const account = /^\/_account(?:\/(?:stays|reservations|events|purchases|documents|callback|guests|membership|history|apply|invitation|(?:dates|reply|statement)(?:\/[A-Za-z0-9_-]{1,80})?))?\/?$/.test(path) || /^\/_guest-account\/?$/.test(path);
   if (!booking && !account) return null;
   if (account && !snapshot) return null;
@@ -420,11 +517,15 @@ export async function customerAccountRoute(request, env, { siteId, snapshot, sch
     const conflict = existing.ok; await existing.body?.cancel();
     if (conflict) return reply('This website already has a page at this account route. Contact the business to connect its account pages.', 409);
   }
-  const home = await shell();
+  // The booking page in a language is drawn in that language's own home page when it has one, else in the main home page.
+  let home = await shell(prefix ? `/${prefix}/` : '/'), homeHtml = '', usable = false;
+  const read = async () => { usable = home.ok && /text\/html/.test(home.headers.get('content-type') || ''); homeHtml = usable ? await home.clone().text() : ''; usable = usable && /<main(?:\s|>)/i.test(homeHtml); };
+  await read();
+  if (prefix && !usable) { await home.body?.cancel(); home = await shell('/'); await read(); }
   if (!home.ok || !/text\/html/.test(home.headers.get('content-type') || '')) { await home.body?.cancel(); return booking ? null : reply('The website account page is temporarily unavailable.', 503); }
-  const html = await home.clone().text();
+  const html = homeHtml;
   if (!/<main(?:\s|>)/i.test(html)) return booking ? null : reply('The website needs an account layout before accounts can be displayed.', 409);
-  if (booking) return bookingPage(home, html, { siteId, accounts: Boolean(snapshot), origin: url.origin, path, head: request.method === 'HEAD' });
+  if (booking) return bookingPage(home, html, { siteId, accounts: Boolean(snapshot), origin: url.origin, path, head: request.method === 'HEAD', scheduler: Boolean(scheduler), lang: bookingLanguage(prefix, language), prefix });
   const section = path.split('/')[2] || 'summary';
   const body = `<section class="ww-customer-account" data-ww-customer-site="${escape(siteId)}" data-ww-account-section="${escape(section)}" data-ww-account-runtime="${CUSTOMER_RUNTIME_VERSION}"><nav aria-label="Customer account"><a href="/">Website</a> <a href="/_account/">My account</a> <a id="website-link" href="/" hidden>Visit website</a></nav><h1 id="title">My account</h1><p id="intro">Loading…</p><div id="content"></div><p id="status" role="status" aria-live="polite"></p><noscript>Enable JavaScript to sign in and manage your account.</noscript></section>`;
   // The account pages wear the site's own customer-account theme; portal.css stays on the portal, since its :root tokens

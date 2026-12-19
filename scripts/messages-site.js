@@ -15,7 +15,7 @@
 
 // 1: the button, the box and its two calls. 3: answers show without a reload. 4: a notification of the answer on the
 // visitor's device (/_ww/messages/sw.js).
-export const MESSAGES_RENDER_VERSION = 4;
+export const MESSAGES_RENDER_VERSION = 5;
 export const MESSAGES_SCRIPT_PATH = "/_ww/messages.js";
 export const MESSAGES_API_PREFIX = "/_ww/messages/";
 export const MESSAGES_WORKER_PATH = "/_ww/messages/sw.js";
@@ -135,23 +135,23 @@ export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {
     en: { open: "Message us", title: "Send us a message", intro: "We answer by email, and here while you are on the website.", name: "Your name (optional)", email: "Your email",
       message: "Message", send: "Send", sending: "Sending…", sent: "Sent. We will answer by email, and here while you are on the website.", failed: "Your message could not be sent. Try again in a moment.",
       close: "Close", you: "You", them: "Answer", to: "Answers go to", change: "Change", signedIn: "Signed in as", fresh: "New answer", empty: "Write your message.", noEmail: "Enter your email address, so the answer can reach you.",
-      notify: "Get a notification when we reply", later: "Not now", notifyOn: "Done. We will let you know on this device when we reply.", notifyFailed: "Notifications could not be turned on in this browser. We will still answer by email." },
+      notify: "Get a notification when we reply", later: "Not now", notifyOn: "Done. We will let you know on this device when we reply.", notifyFailed: "Notifications could not be turned on in this browser. We will still answer by email.", auto: "Automatic reply", from: "From" },
     es: { open: "Escríbenos", title: "Envíanos un mensaje", intro: "Te respondemos por correo, y aquí mientras estés en la web.", name: "Tu nombre (opcional)", email: "Tu correo",
       message: "Mensaje", send: "Enviar", sending: "Enviando…", sent: "Enviado. Te responderemos por correo, y aquí mientras estés en la web.", failed: "No se pudo enviar tu mensaje. Inténtalo de nuevo en un momento.",
       close: "Cerrar", you: "Tú", them: "Respuesta", to: "Las respuestas van a", change: "Cambiar", signedIn: "Has iniciado sesión como", fresh: "Nueva respuesta", empty: "Escribe tu mensaje.", noEmail: "Escribe tu correo para que te llegue la respuesta.",
-      notify: "Recibe un aviso cuando respondamos", later: "Ahora no", notifyOn: "Listo. Te avisaremos en este dispositivo cuando respondamos.", notifyFailed: "No se pudieron activar los avisos en este navegador. Igual te responderemos por correo." },
+      notify: "Recibe un aviso cuando respondamos", later: "Ahora no", notifyOn: "Listo. Te avisaremos en este dispositivo cuando respondamos.", notifyFailed: "No se pudieron activar los avisos en este navegador. Igual te responderemos por correo.", auto: "Respuesta automática", from: "De" },
     tr: { open: "Bize yazın", title: "Bize mesaj gönderin", intro: "E-postayla, siz sitedeyken de burada yanıt veriyoruz.", name: "Adınız (isteğe bağlı)", email: "E-posta adresiniz",
       message: "Mesaj", send: "Gönder", sending: "Gönderiliyor…", sent: "Gönderildi. E-postayla, siz sitedeyken de burada yanıt vereceğiz.", failed: "Mesajınız gönderilemedi. Biraz sonra yeniden deneyin.",
       close: "Kapat", you: "Siz", them: "Yanıt", to: "Yanıtlar şu adrese gider:", change: "Değiştir", signedIn: "Giriş yaptığınız hesap:", fresh: "Yeni yanıt", empty: "Mesajınızı yazın.", noEmail: "Yanıtın size ulaşması için e-posta adresinizi yazın.",
-      notify: "Yanıt verdiğimizde bildirim alın", later: "Şimdi değil", notifyOn: "Tamam. Yanıt verdiğimizde bu cihazda size haber vereceğiz.", notifyFailed: "Bu tarayıcıda bildirimler açılamadı. Yine de e-postayla yanıt vereceğiz." },
+      notify: "Yanıt verdiğimizde bildirim alın", later: "Şimdi değil", notifyOn: "Tamam. Yanıt verdiğimizde bu cihazda size haber vereceğiz.", notifyFailed: "Bu tarayıcıda bildirimler açılamadı. Yine de e-postayla yanıt vereceğiz.", auto: "Otomatik yanıt", from: "Kaynak" },
     de: { open: "Schreiben Sie uns", title: "Senden Sie uns eine Nachricht", intro: "Wir antworten per E-Mail und hier, solange Sie auf der Website sind.", name: "Ihr Name (optional)", email: "Ihre E-Mail-Adresse",
       message: "Nachricht", send: "Senden", sending: "Wird gesendet…", sent: "Gesendet. Wir antworten per E-Mail und hier, solange Sie auf der Website sind.", failed: "Ihre Nachricht konnte nicht gesendet werden. Bitte versuchen Sie es gleich noch einmal.",
       close: "Schließen", you: "Sie", them: "Antwort", to: "Antworten gehen an", change: "Ändern", signedIn: "Angemeldet als", fresh: "Neue Antwort", empty: "Schreiben Sie Ihre Nachricht.", noEmail: "Geben Sie Ihre E-Mail-Adresse ein, damit die Antwort Sie erreicht.",
-      notify: "Benachrichtigen, wenn wir antworten", later: "Nicht jetzt", notifyOn: "Erledigt. Wir benachrichtigen Sie auf diesem Gerät, wenn wir antworten.", notifyFailed: "Benachrichtigungen ließen sich in diesem Browser nicht einschalten. Wir antworten trotzdem per E-Mail." },
+      notify: "Benachrichtigen, wenn wir antworten", later: "Nicht jetzt", notifyOn: "Erledigt. Wir benachrichtigen Sie auf diesem Gerät, wenn wir antworten.", notifyFailed: "Benachrichtigungen ließen sich in diesem Browser nicht einschalten. Wir antworten trotzdem per E-Mail.", auto: "Automatische Antwort", from: "Quelle" },
     fr: { open: "Écrivez-nous", title: "Envoyez-nous un message", intro: "Nous répondons par e-mail, et ici tant que vous êtes sur le site.", name: "Votre nom (facultatif)", email: "Votre e-mail",
       message: "Message", send: "Envoyer", sending: "Envoi…", sent: "Envoyé. Nous répondrons par e-mail, et ici tant que vous êtes sur le site.", failed: "Votre message n'a pas pu être envoyé. Réessayez dans un instant.",
       close: "Fermer", you: "Vous", them: "Réponse", to: "Les réponses vont à", change: "Modifier", signedIn: "Connecté en tant que", fresh: "Nouvelle réponse", empty: "Écrivez votre message.", noEmail: "Indiquez votre e-mail pour recevoir la réponse.",
-      notify: "Recevoir une notification quand nous répondons", later: "Pas maintenant", notifyOn: "C'est fait. Nous vous préviendrons sur cet appareil quand nous répondrons.", notifyFailed: "Les notifications n'ont pas pu être activées dans ce navigateur. Nous répondrons quand même par e-mail." }
+      notify: "Recevoir une notification quand nous répondons", later: "Pas maintenant", notifyOn: "C'est fait. Nous vous préviendrons sur cet appareil quand nous répondrons.", notifyFailed: "Les notifications n'ont pas pu être activées dans ce navigateur. Nous répondrons quand même par e-mail.", auto: "Réponse automatique", from: "Source" }
   };
   var lang = String(document.documentElement.lang || "en").toLowerCase().slice(0, 2);
   var w = WORDS[lang] || WORDS.en;
@@ -187,6 +187,10 @@ export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {
     ".ww-msg-item{max-width:85%;padding:8px 12px;border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere}",
     ".ww-msg-item.you{align-self:flex-end;background:#e5e7eb;color:#111827}",
     ".ww-msg-item.them{align-self:flex-start;background:#1f2937;color:#fff}",
+    ".ww-msg-item.auto{align-self:flex-start;background:#fff;color:#111827;border:1px solid #9ca3af}",
+    ".ww-msg-mark{display:block;margin:0 0 2px;font-size:12px;font-weight:600;color:#4b5563;white-space:normal}",
+    ".ww-msg-from{display:block;margin:4px 0 0;font-size:13px;white-space:normal}",
+    ".ww-msg-from a{color:#1d4ed8}",
     ".ww-msg-who{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}",
     ".ww-msg-form{display:flex;flex-direction:column;gap:8px;padding:12px 16px;border-top:1px solid #e5e7eb}",
     ".ww-msg-form label{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;color:#374151}",
@@ -275,17 +279,33 @@ export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {
     if (!messages || messages.length === shown && shown) return;
     log.textContent = "";
     for (var i = 0; i < messages.length; i++) {
-      var m = messages[i], mine = m.author === "visitor";
-      var item = el("div", { class: "ww-msg-item " + (mine ? "you" : "them") });
+      var m = messages[i], mine = m.author === "visitor", auto = m.author === "ai";
+      var item = el("div", { class: "ww-msg-item " + (mine ? "you" : auto ? "auto" : "them") });
       item.appendChild(el("span", { class: "ww-msg-who" }, (mine ? w.you : w.them) + ": "));
+      // An automatic reply says so (AI for Messages), with the pages of this website its answer came from.
+      if (auto) item.appendChild(el("span", { class: "ww-msg-mark" }, w.auto));
       item.appendChild(document.createTextNode(m.body));
+      var links = auto && m.sources ? sourceLinks(m.sources) : null;
+      if (links) item.appendChild(links);
       log.appendChild(item);
     }
     shown = messages.length;
     body.scrollTop = body.scrollHeight;
   }
+  function sourceLinks(sources) {
+    var box = el("span", { class: "ww-msg-from" }, w.from + ": "), any = false;
+    for (var i = 0; i < sources.length && i < 5; i++) {
+      var url = null;
+      try { url = new URL(String(sources[i].url || "")); } catch (e) { url = null; }
+      if (!url || !/^https?:$/.test(url.protocol)) continue;
+      if (any) box.appendChild(document.createTextNode(", "));
+      box.appendChild(el("a", { href: url.href }, String(sources[i].title || url.pathname)));
+      any = true;
+    }
+    return any ? box : null;
+  }
   function latestAnswer(messages) {
-    for (var i = (messages || []).length - 1; i >= 0; i--) if (messages[i].author === "owner") return messages[i].at || "";
+    for (var i = (messages || []).length - 1; i >= 0; i--) if (messages[i].author === "owner" || messages[i].author === "ai") return messages[i].at || "";
     return "";
   }
   function thread(auth) {
@@ -354,7 +374,7 @@ export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {
       var headers = { "content-type": "application/json", accept: "application/json" };
       if (auth.authorization) headers.authorization = auth.authorization;
       return fetch("/_ww/messages/send", { method: "POST", credentials: "same-origin", headers: headers,
-        body: JSON.stringify({ key: key, name: nameInput.value.trim(), email: email, message: text, page: location.pathname + location.search, website: form.elements.website.value }) });
+        body: JSON.stringify({ key: key, name: nameInput.value.trim(), email: email, message: text, page: location.pathname + location.search, lang: document.documentElement.lang || "", website: form.elements.website.value }) });
     })
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (data) { return { ok: r.ok, data: data }; }); })
       .then(function (result) {
@@ -366,6 +386,8 @@ export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {
         textInput.value = ""; status.textContent = w.sent; showTo(); textInput.focus();
         offerNotify(result.data.notifyKey);
         if (result.data.messages && result.data.messages.length) draw(result.data.messages);
+        // An automatic reply is on its way, after a short pause for more lines: a few quick looks rather than the usual 15 seconds.
+        if (result.data.answering) [7000, 10000, 14000, 20000].forEach(function (ms) { setTimeout(poll, ms); });
         schedule();
       })
       .catch(function () { status.textContent = w.failed; status.className = "ww-msg-status error"; })
