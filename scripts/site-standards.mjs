@@ -802,11 +802,15 @@ const sameElement = (base, forced) => Boolean(base) && (forced === base
 
 // Each forced declaration by where it is, "selector { property }", with how many times it appears: the same pair
 // can sit both inside and outside a media query.
+const PLATFORM_FORCED_SELECTOR = /^(?:\.ww-float-top)?\[data-ww-float-top\]$/;
 function forcedDeclarations(css) {
   const found = new Map();
   const source = String(css || "").replace(/\/\*[\s\S]*?\*\//g, "");
   for (const [, prelude, body] of source.matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
     const selector = prelude.replace(/\s+/g, " ").trim();
+    // The platform's own back-to-top control (floatingTop in source-footer-lib.mjs) is placed with !important by the
+    // builder, so an edit that writes or restyles that control is not a forced colour of the author's.
+    if (PLATFORM_FORCED_SELECTOR.test(selector)) continue;
     for (const declaration of body.split(";")) {
       if (!/!\s*important/i.test(declaration)) continue;
       const key = `${selector} { ${declaration.slice(0, Math.max(0, declaration.indexOf(":"))).trim().toLowerCase()} }`;

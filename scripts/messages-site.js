@@ -14,8 +14,10 @@
 // platform (docs/email/visitor-messages-plan.md, "Notifications on the phone and the computer").
 
 // 1: the button, the box and its two calls. 3: answers show without a reload. 4: a notification of the answer on the
-// visitor's device (/_ww/messages/sw.js).
-export const MESSAGES_RENDER_VERSION = 5;
+// visitor's device (/_ww/messages/sw.js). 5: automatic replies. 6: what was typed while a message was going stays, and
+// a translated answer says so.
+import { SITE_HIDE_SOURCE } from "./site-hide.js";
+export const MESSAGES_RENDER_VERSION = 6;
 export const MESSAGES_SCRIPT_PATH = "/_ww/messages.js";
 export const MESSAGES_API_PREFIX = "/_ww/messages/";
 export const MESSAGES_WORKER_PATH = "/_ww/messages/sw.js";
@@ -127,7 +129,7 @@ self.addEventListener("notificationclick", function (event) {
 });`;
 
 // The box itself, in the visitor's browser. Words in the page's language (its <html lang>), English otherwise.
-export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {
+export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {${SITE_HIDE_SOURCE}
   if (window.__wwMessages) return;
   window.__wwMessages = true;
   var tag = document.querySelector("script[data-ww-messages]");
@@ -135,23 +137,23 @@ export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {
     en: { open: "Message us", title: "Send us a message", intro: "We answer by email, and here while you are on the website.", name: "Your name (optional)", email: "Your email",
       message: "Message", send: "Send", sending: "Sending…", sent: "Sent. We will answer by email, and here while you are on the website.", failed: "Your message could not be sent. Try again in a moment.",
       close: "Close", you: "You", them: "Answer", to: "Answers go to", change: "Change", signedIn: "Signed in as", fresh: "New answer", empty: "Write your message.", noEmail: "Enter your email address, so the answer can reach you.",
-      notify: "Get a notification when we reply", later: "Not now", notifyOn: "Done. We will let you know on this device when we reply.", notifyFailed: "Notifications could not be turned on in this browser. We will still answer by email.", auto: "Automatic reply", from: "From" },
+      notify: "Get a notification when we reply", later: "Not now", notifyOn: "Done. We will let you know on this device when we reply.", notifyFailed: "Notifications could not be turned on in this browser. We will still answer by email.", auto: "Automatic reply", from: "From", translated: "Translated automatically" },
     es: { open: "Escríbenos", title: "Envíanos un mensaje", intro: "Te respondemos por correo, y aquí mientras estés en la web.", name: "Tu nombre (opcional)", email: "Tu correo",
       message: "Mensaje", send: "Enviar", sending: "Enviando…", sent: "Enviado. Te responderemos por correo, y aquí mientras estés en la web.", failed: "No se pudo enviar tu mensaje. Inténtalo de nuevo en un momento.",
       close: "Cerrar", you: "Tú", them: "Respuesta", to: "Las respuestas van a", change: "Cambiar", signedIn: "Has iniciado sesión como", fresh: "Nueva respuesta", empty: "Escribe tu mensaje.", noEmail: "Escribe tu correo para que te llegue la respuesta.",
-      notify: "Recibe un aviso cuando respondamos", later: "Ahora no", notifyOn: "Listo. Te avisaremos en este dispositivo cuando respondamos.", notifyFailed: "No se pudieron activar los avisos en este navegador. Igual te responderemos por correo.", auto: "Respuesta automática", from: "De" },
+      notify: "Recibe un aviso cuando respondamos", later: "Ahora no", notifyOn: "Listo. Te avisaremos en este dispositivo cuando respondamos.", notifyFailed: "No se pudieron activar los avisos en este navegador. Igual te responderemos por correo.", auto: "Respuesta automática", from: "De", translated: "Traducido automáticamente" },
     tr: { open: "Bize yazın", title: "Bize mesaj gönderin", intro: "E-postayla, siz sitedeyken de burada yanıt veriyoruz.", name: "Adınız (isteğe bağlı)", email: "E-posta adresiniz",
       message: "Mesaj", send: "Gönder", sending: "Gönderiliyor…", sent: "Gönderildi. E-postayla, siz sitedeyken de burada yanıt vereceğiz.", failed: "Mesajınız gönderilemedi. Biraz sonra yeniden deneyin.",
       close: "Kapat", you: "Siz", them: "Yanıt", to: "Yanıtlar şu adrese gider:", change: "Değiştir", signedIn: "Giriş yaptığınız hesap:", fresh: "Yeni yanıt", empty: "Mesajınızı yazın.", noEmail: "Yanıtın size ulaşması için e-posta adresinizi yazın.",
-      notify: "Yanıt verdiğimizde bildirim alın", later: "Şimdi değil", notifyOn: "Tamam. Yanıt verdiğimizde bu cihazda size haber vereceğiz.", notifyFailed: "Bu tarayıcıda bildirimler açılamadı. Yine de e-postayla yanıt vereceğiz.", auto: "Otomatik yanıt", from: "Kaynak" },
+      notify: "Yanıt verdiğimizde bildirim alın", later: "Şimdi değil", notifyOn: "Tamam. Yanıt verdiğimizde bu cihazda size haber vereceğiz.", notifyFailed: "Bu tarayıcıda bildirimler açılamadı. Yine de e-postayla yanıt vereceğiz.", auto: "Otomatik yanıt", from: "Kaynak", translated: "Otomatik olarak çevrildi" },
     de: { open: "Schreiben Sie uns", title: "Senden Sie uns eine Nachricht", intro: "Wir antworten per E-Mail und hier, solange Sie auf der Website sind.", name: "Ihr Name (optional)", email: "Ihre E-Mail-Adresse",
       message: "Nachricht", send: "Senden", sending: "Wird gesendet…", sent: "Gesendet. Wir antworten per E-Mail und hier, solange Sie auf der Website sind.", failed: "Ihre Nachricht konnte nicht gesendet werden. Bitte versuchen Sie es gleich noch einmal.",
       close: "Schließen", you: "Sie", them: "Antwort", to: "Antworten gehen an", change: "Ändern", signedIn: "Angemeldet als", fresh: "Neue Antwort", empty: "Schreiben Sie Ihre Nachricht.", noEmail: "Geben Sie Ihre E-Mail-Adresse ein, damit die Antwort Sie erreicht.",
-      notify: "Benachrichtigen, wenn wir antworten", later: "Nicht jetzt", notifyOn: "Erledigt. Wir benachrichtigen Sie auf diesem Gerät, wenn wir antworten.", notifyFailed: "Benachrichtigungen ließen sich in diesem Browser nicht einschalten. Wir antworten trotzdem per E-Mail.", auto: "Automatische Antwort", from: "Quelle" },
+      notify: "Benachrichtigen, wenn wir antworten", later: "Nicht jetzt", notifyOn: "Erledigt. Wir benachrichtigen Sie auf diesem Gerät, wenn wir antworten.", notifyFailed: "Benachrichtigungen ließen sich in diesem Browser nicht einschalten. Wir antworten trotzdem per E-Mail.", auto: "Automatische Antwort", from: "Quelle", translated: "Automatisch übersetzt" },
     fr: { open: "Écrivez-nous", title: "Envoyez-nous un message", intro: "Nous répondons par e-mail, et ici tant que vous êtes sur le site.", name: "Votre nom (facultatif)", email: "Votre e-mail",
       message: "Message", send: "Envoyer", sending: "Envoi…", sent: "Envoyé. Nous répondrons par e-mail, et ici tant que vous êtes sur le site.", failed: "Votre message n'a pas pu être envoyé. Réessayez dans un instant.",
       close: "Fermer", you: "Vous", them: "Réponse", to: "Les réponses vont à", change: "Modifier", signedIn: "Connecté en tant que", fresh: "Nouvelle réponse", empty: "Écrivez votre message.", noEmail: "Indiquez votre e-mail pour recevoir la réponse.",
-      notify: "Recevoir une notification quand nous répondons", later: "Pas maintenant", notifyOn: "C'est fait. Nous vous préviendrons sur cet appareil quand nous répondrons.", notifyFailed: "Les notifications n'ont pas pu être activées dans ce navigateur. Nous répondrons quand même par e-mail.", auto: "Réponse automatique", from: "Source" }
+      notify: "Recevoir une notification quand nous répondons", later: "Pas maintenant", notifyOn: "C'est fait. Nous vous préviendrons sur cet appareil quand nous répondrons.", notifyFailed: "Les notifications n'ont pas pu être activées dans ce navigateur. Nous répondrons quand même par e-mail.", auto: "Réponse automatique", from: "Source", translated: "Traduit automatiquement" }
   };
   var lang = String(document.documentElement.lang || "en").toLowerCase().slice(0, 2);
   var w = WORDS[lang] || WORDS.en;
@@ -189,6 +191,8 @@ export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {
     ".ww-msg-item.them{align-self:flex-start;background:#1f2937;color:#fff}",
     ".ww-msg-item.auto{align-self:flex-start;background:#fff;color:#111827;border:1px solid #9ca3af}",
     ".ww-msg-mark{display:block;margin:0 0 2px;font-size:12px;font-weight:600;color:#4b5563;white-space:normal}",
+    ".ww-msg-note{display:block;margin:2px 0 0;font-size:12px;color:#4b5563;white-space:pre-wrap}",
+    ".ww-msg-note summary{cursor:pointer}",
     ".ww-msg-from{display:block;margin:4px 0 0;font-size:13px;white-space:normal}",
     ".ww-msg-from a{color:#1d4ed8}",
     ".ww-msg-who{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}",
@@ -262,17 +266,17 @@ export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {
     if (account) {
       to.textContent = w.signedIn + " " + account.email;
       emailInput.value = account.email;
-      to.hidden = false; who.hidden = true; return;
+      wwHide(to, false); wwHide(who, true); return;
     }
     var email = store.get("email");
     nameInput.value = nameInput.value || store.get("name");
     emailInput.value = emailInput.value || email;
-    if (!email) { to.hidden = true; who.hidden = false; return; }
+    if (!email) { wwHide(to, true); wwHide(who, false); return; }
     to.textContent = w.to + " " + email + " ";
     var change = el("button", { type: "button" }, w.change);
-    change.addEventListener("click", function () { to.hidden = true; who.hidden = false; emailInput.focus(); });
+    change.addEventListener("click", function () { wwHide(to, true); wwHide(who, false); emailInput.focus(); });
     to.appendChild(change);
-    to.hidden = false; who.hidden = true;
+    wwHide(to, false); wwHide(who, true);
   }
   var shown = 0;
   function draw(messages) {
@@ -285,6 +289,13 @@ export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {
       // An automatic reply says so (AI for Messages), with the pages of this website its answer came from.
       if (auto) item.appendChild(el("span", { class: "ww-msg-mark" }, w.auto));
       item.appendChild(document.createTextNode(m.body));
+      // An answer the visitor reads in their language says it was translated, with what the owner wrote a click away.
+      if (m.original) {
+        var original = el("details", { class: "ww-msg-note" });
+        original.appendChild(el("summary", {}, w.translated));
+        original.appendChild(document.createTextNode(m.original));
+        item.appendChild(original);
+      }
       var links = auto && m.sources ? sourceLinks(m.sources) : null;
       if (links) item.appendChild(links);
       log.appendChild(item);
@@ -343,18 +354,18 @@ export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {
       }
       draw(data.messages);
       var answer = latestAnswer(data.messages);
-      if (panel.hidden) { dot.hidden = !(answer && answer > store.get("seen")); }
+      if (panel.hidden) { wwHide(dot, !(answer && answer > store.get("seen"))); }
       else if (answer) store.set("seen", answer);
     });
   }
   function open() {
-    panel.hidden = false; launch.setAttribute("aria-expanded", "true"); dot.hidden = true;
+    wwHide(panel, false); launch.setAttribute("aria-expanded", "true"); wwHide(dot, true);
     showTo(); poll();
     (store.get("email") ? textInput : (nameInput.value ? emailInput : nameInput)).focus();
     schedule();
   }
   function shut() {
-    panel.hidden = true; launch.setAttribute("aria-expanded", "false");
+    wwHide(panel, true); launch.setAttribute("aria-expanded", "false");
     schedule();
     launch.focus();
   }
@@ -367,7 +378,7 @@ export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {
     var email = account ? account.email : emailInput.value.trim(), text = textInput.value.trim();
     status.className = "ww-msg-status";
     if (!text) { status.textContent = w.empty; status.className = "ww-msg-status error"; textInput.focus(); return; }
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { to.hidden = true; who.hidden = false; status.textContent = w.noEmail; status.className = "ww-msg-status error"; emailInput.focus(); return; }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { wwHide(to, true); wwHide(who, false); status.textContent = w.noEmail; status.className = "ww-msg-status error"; emailInput.focus(); return; }
     var key = store.get("key") || newKey();
     send.disabled = true; status.textContent = w.sending;
     signIn().then(function (auth) {
@@ -383,7 +394,10 @@ export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {
         store.set("key", key);
         // A signed-in visitor's account address is not kept in the browser: signing out leaves nothing of it behind.
         if (!account) { store.set("email", email); store.set("name", nameInput.value.trim()); }
-        textInput.value = ""; status.textContent = w.sent; showTo(); textInput.focus();
+        // Only what went is taken out: words typed while it was going stay in the box, ready to send.
+        var left = textInput.value.trim();
+        textInput.value = left.indexOf(text) === 0 ? left.slice(text.length).trim() : left === text ? "" : textInput.value;
+        status.textContent = w.sent; showTo(); textInput.focus();
         offerNotify(result.data.notifyKey);
         if (result.data.messages && result.data.messages.length) draw(result.data.messages);
         // An automatic reply is on its way, after a short pause for more lines: a few quick looks rather than the usual 15 seconds.
@@ -441,11 +455,11 @@ export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {
       }).catch(function () { notifyBox.textContent = w.notifyFailed; });
     });
     var later = el("button", { type: "button", class: "ww-msg-later" }, w.later);
-    later.addEventListener("click", function () { store.set("notifyLater", String(Date.now())); notifyBox.hidden = true; textInput.focus(); });
+    later.addEventListener("click", function () { store.set("notifyLater", String(Date.now())); wwHide(notifyBox, true); textInput.focus(); });
     notifyBox.textContent = "";
     notifyBox.appendChild(ask);
     notifyBox.appendChild(later);
-    notifyBox.hidden = false;
+    wwHide(notifyBox, false);
   }
   // A notification tapped (/_ww/messages/sw.js): the box opens on the answer, on this page or the one it opened.
   if (navigator.serviceWorker) navigator.serviceWorker.addEventListener("message", function (event) {

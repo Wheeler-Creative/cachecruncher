@@ -546,6 +546,7 @@ body.ww-header-overlay .ww-event-hero a{color:inherit}
 .ww-event-place{max-width:26rem;margin-bottom:1rem;padding:1.1rem 1.25rem;border:1px solid var(--ww-line);border-radius:var(--ww-r);background:var(--color-surface,transparent)}.ww-event-place p{margin:0}
 .ww-event-place p>.ww-event-map{margin:.6rem 0 0;padding:.4rem 1.1rem;border:1px solid var(--ww-line);border-radius:var(--ww-br);color:inherit;text-decoration:none;font-weight:600}
 .ww-event-seating{max-width:44rem;padding:1rem;border:1px solid var(--ww-line);border-radius:var(--ww-r);background:var(--color-surface,transparent)}
+.ww-event-seating-floor{margin:.75rem 0 .25rem;font-weight:600}.ww-event-seating-floor:first-child{margin-top:0}
 .ww-event-seating svg{display:block;width:100%;height:auto;max-height:22rem;color:inherit}.ww-event-seating .ww-seat{fill:none;stroke:currentColor;stroke-width:1.5}
 .ww-event-seating .ww-seat-table{fill:color-mix(in srgb,var(--ww-mark) 16%,transparent);stroke:currentColor;stroke-width:1.5}.ww-event-seating text{fill:currentColor;font:600 11px system-ui,sans-serif;text-anchor:middle;dominant-baseline:central}
 .ww-event-seating .ww-seat-stage{fill:color-mix(in srgb,var(--ww-mark) 24%,transparent);stroke:currentColor}.ww-event-seating figcaption{margin-top:.75rem;text-align:center}
@@ -634,7 +635,10 @@ function partMarkup(part, pages, { language, words, id }) {
         + `${block.mapUrl ? `<p><a class="ww-event-map" href="${escape(block.mapUrl)}" target="_blank" rel="noopener" aria-label="${escape(`${words.map}: ${block.name || block.address || part.title}`)}">${escape(words.map)}</a></p>` : ""}</div>`);
     } else if (block.kind === "seating") {
       const map = pages.seating[block.mapId];
-      if (map) out.push(`<figure class="ww-event-seating">${seatingSvg(map, `${words.seating}: ${map.name || part.title}`)}${block.note ? `<figcaption>${escape(block.note)}</figcaption>` : ""}</figure>`);
+      // A room on more than one floor is drawn floor by floor, each named above its own drawing.
+      const drawing = map?.floors ? map.floors.map((floor) => `<p class="ww-event-seating-floor">${escape(floor.name)}</p>${seatingSvg(floor, `${words.seating}: ${map.name || part.title}, ${floor.name}`)}`).join("")
+        : map ? seatingSvg(map, `${words.seating}: ${map.name || part.title}`) : "";
+      if (map) out.push(`<figure class="ww-event-seating">${drawing}${block.note ? `<figcaption>${escape(block.note)}</figcaption>` : ""}</figure>`);
       else if (block.note) out.push(`<p>${escape(block.note)}</p>`);
     }
   }

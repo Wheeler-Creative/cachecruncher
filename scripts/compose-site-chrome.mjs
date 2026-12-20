@@ -8338,6 +8338,15 @@ var MOBILE_HEADER_CSS = `/* ww-mobile-header-layout */
 .site-header[data-ww-mobile-header] .ww-mobile-language-link{display:flex!important;align-items:center;min-height:44px;visibility:visible!important;color:inherit;white-space:normal;text-decoration:underline;text-underline-offset:.2em}
 `;
 
+// public/site-hide.js
+var SITE_HIDE_SOURCE = `
+  var wwHide=function(n,h){if(!n||!n.style)return;var s=n.style,a="data-ww-display";if(h){if(!n.hasAttribute(a)){var d=s.getPropertyValue("display");n.setAttribute(a,d?d+(s.getPropertyPriority("display")?"!":""):"")}n.hidden=true;s.setProperty("display","none","important");return}n.hidden=false;if(!n.hasAttribute(a))return;var k=n.getAttribute(a);n.removeAttribute(a);if(k)s.setProperty("display",k.replace(/!$/,""),/!$/.test(k)?"important":"");else s.removeProperty("display")};
+`;
+var SITE_EMPTY_SOURCE = `${SITE_HIDE_SOURCE}
+  var wwPicture=function(n,v,t){var p=n.parentNode;if(p&&p.tagName==="PICTURE")Array.prototype.slice.call(p.querySelectorAll("source")).forEach(function(x){x.remove()});["srcset","sizes","data-src","data-srcset","title","aria-label"].forEach(function(a){n.removeAttribute(a)});if(v!==undefined){n.src=v;n.alt=t;wwHide(n,false)}};
+  var wwEmpty=function(n,k){if(!n)return;wwHide(n,true);if(n.tagName==="IMG"){wwPicture(n);n.removeAttribute("src");n.alt=""}else if(!k)n.textContent="";["title","aria-label","datetime"].forEach(function(a){n.removeAttribute(a)})};
+`;
+
 // scripts/header-nav-layout.mjs
 var HEADER_NAV_CSS = `/* ww-header-nav-layout */
 .site-header[data-ww-nav] .header-inner{display:flex!important;align-items:center!important;justify-content:space-between!important;column-gap:clamp(1rem,3vw,2.5rem)!important;row-gap:.5rem!important;width:100%!important;max-width:none!important;box-sizing:border-box!important;padding-inline:clamp(1rem,2.5vw,2.5rem)!important;margin-inline:0!important}
@@ -8368,8 +8377,7 @@ var HEADER_NAV_CSS = `/* ww-header-nav-layout */
 .ww-header-actions[hidden]{display:none!important}
 `;
 var HEADER_NAV_RUNTIME_MARKER = "/* ww-header-nav-runtime v2 */";
-var HEADER_NAV_RUNTIME = `${HEADER_NAV_RUNTIME_MARKER}
-(function () {
+var HEADER_NAV_RUNTIME = `${HEADER_NAV_RUNTIME_MARKER}${SITE_HIDE_SOURCE}(function () {
   function start() {
     var header = document.querySelector('.site-header:not(.ww-source-header)');
     var inner = header && header.querySelector('.header-inner');
@@ -8392,7 +8400,7 @@ var HEADER_NAV_RUNTIME = `${HEADER_NAV_RUNTIME_MARKER}
       if (more) return more;
       more = document.createElement('li');
       more.className = 'ww-nav-more';
-      more.hidden = true;
+      wwHide(more, true);
       var button = document.createElement('button');
       button.type = 'button';
       button.className = 'ww-nav-more-toggle';
@@ -8401,10 +8409,10 @@ var HEADER_NAV_RUNTIME = `${HEADER_NAV_RUNTIME_MARKER}
       button.textContent = nav.getAttribute('data-ww-more-label') || 'More';
       var list = document.createElement('ul');
       list.className = 'ww-nav-more-list';
-      list.hidden = true;
-      button.addEventListener('click', function () { var open = list.hidden; list.hidden = !open; button.setAttribute('aria-expanded', String(open)); });
-      document.addEventListener('click', function (event) { if (!more.contains(event.target) && !list.hidden) { list.hidden = true; button.setAttribute('aria-expanded', 'false'); } });
-      more.addEventListener('keydown', function (event) { if (event.key === 'Escape' && !list.hidden) { list.hidden = true; button.setAttribute('aria-expanded', 'false'); button.focus(); } });
+      wwHide(list, true);
+      button.addEventListener('click', function () { var open = list.hidden; wwHide(list, !open); button.setAttribute('aria-expanded', String(open)); });
+      document.addEventListener('click', function (event) { if (!more.contains(event.target) && !list.hidden) { wwHide(list, true); button.setAttribute('aria-expanded', 'false'); } });
+      more.addEventListener('keydown', function (event) { if (event.key === 'Escape' && !list.hidden) { wwHide(list, true); button.setAttribute('aria-expanded', 'false'); button.focus(); } });
       more.appendChild(button);
       more.appendChild(list);
       return more;
@@ -8414,9 +8422,9 @@ var HEADER_NAV_RUNTIME = `${HEADER_NAV_RUNTIME_MARKER}
       if (!more || more.hidden) return;
       var list = more.lastChild;
       while (list.firstChild) nav.insertBefore(list.firstChild, more);
-      more.hidden = true;
+      wwHide(more, true);
       more.firstChild.setAttribute('aria-expanded', 'false');
-      list.hidden = true;
+      wwHide(list, true);
     }
     // Move the last ordinary buttons into More, one at a time, until the row fits (or only two are left).
     function fold() {
@@ -8426,7 +8434,7 @@ var HEADER_NAV_RUNTIME = `${HEADER_NAV_RUNTIME_MARKER}
       var folded = 0;
       while (!menuFits() && ordinary().length > 2 && folded < 40) {
         var items = ordinary();
-        menu.hidden = false;
+        wwHide(menu, false);
         menu.lastChild.insertBefore(items[items.length - 1], menu.lastChild.firstChild);
         folded++;
       }
@@ -8436,7 +8444,7 @@ var HEADER_NAV_RUNTIME = `${HEADER_NAV_RUNTIME_MARKER}
       if (!actions.length) return;
       if (!inRow && !shelf) { shelf = document.createElement('ul'); shelf.className = 'ww-header-actions'; inner.insertBefore(shelf, root); }
       actions.forEach(function (li) { (inRow ? nav : shelf).appendChild(li); });
-      if (shelf) shelf.hidden = inRow;
+      if (shelf) wwHide(shelf, inRow);
     }
     function fits(el) { return el.scrollWidth <= el.clientWidth + 1; }
     // The menu fits only when nothing runs past the header either: a list whose container has no width of its own
@@ -15827,6 +15835,23 @@ function siteSitemap(saved, pages2, { manifest = null, isFile = () => false } = 
   const added = sitemapAddresses(files, pages2, { manifest }).filter((address) => !kept.has(normalizeRoute2(decoded(address)))).map((address) => `<url><loc>${xml(origin + encodeURI(decoded(address)))}</loc></url>`).join("");
   return entries.replace(/<\/urlset>/i, () => `${added}</urlset>`);
 }
+function siteManifestNow(saved, pages2, { isPage = () => false } = {}) {
+  let manifest;
+  try {
+    manifest = JSON.parse(String(saved ?? ""));
+  } catch {
+    return saved;
+  }
+  if (!Array.isArray(manifest?.routes)) return saved;
+  const built = /* @__PURE__ */ new Set();
+  for (const [file] of pages2 || []) if (/\.html?$/i.test(file)) built.add(normalizeRoute2(fileRoute(file)));
+  const routes = manifest.routes.filter((route2) => {
+    const address = typeof route2?.path === "string" ? decoded(route2.path) : "";
+    return !address.startsWith("/") || built.has(normalizeRoute2(address)) || SHOP_ADDRESS.test(address) || isPage(address);
+  });
+  return routes.length === manifest.routes.length ? saved : `${JSON.stringify({ ...manifest, routes }, null, 2)}
+`;
+}
 function languageSitemap(routes, origin) {
   const escape4 = (value) => String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -17310,6 +17335,16 @@ async function compileSharedSite(site, { check = false, strictLanguages = null }
         return file.startsWith(out + path3.sep) && Boolean(statSync(file, { throwIfNoEntry: false })?.isFile());
       };
       await writeFile(path3.join(out, "sitemap.xml"), siteSitemap(await optional(site, "public/sitemap.xml"), localized.pages, { manifest: manifestNow, isFile }));
+    }
+    {
+      const listFile = path3.join(out, "site-manifest.json");
+      const saved = await readFile3(listFile, "utf8").catch(() => null);
+      if (saved !== null) {
+        const isFile = (file) => file.startsWith(out + path3.sep) && Boolean(statSync(file, { throwIfNoEntry: false })?.isFile());
+        const isPage = (address) => [address, path3.posix.join(address, "index.html"), address.replace(/\/$/, "") + ".html"].some((candidate) => isFile(path3.join(out, candidate)));
+        const now = siteManifestNow(saved, localized.pages, { isPage });
+        if (now !== saved) await writeFile(listFile, now);
+      }
     }
   }
   return { layout: true, composed: check ? [] : files, drifted: [], skipped: [], pages: localized.pages.length, output: "dist", translationWarnings: localized.warnings };

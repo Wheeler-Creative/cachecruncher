@@ -23,7 +23,7 @@ const WORDS = {
     details: "Details", about: "About the event", goReply: "Reply", map: "Map", replyBy: (day) => `Please reply by ${day}.`, yourReply: "Your reply", whoComing: "Who will attend?",
     accept: "Will attend", decline: "Can't attend", yourGuest: "Your guest", guestName: "Your guest's name",
     questions: "A few questions", optional: "optional", choose: "Choose…",
-    message: "A note to the hosts", address: "Your mailing address",
+    message: "A note to the hosts", address: "Your mailing address", sitNear: "Anyone you'd like to sit near?", place: (where) => `Your place: ${where}`,
     line1: "Address", line2: "Apartment, suite", city: "City", region: "State or region", postalCode: "Postal code", country: "Country",
     send: "Send reply", update: "Update reply", sending: "Sending…", thanks: "Thank you! Your reply is saved.", change: "Change reply",
     pick: (name, event) => `${name} – ${event}: please choose an answer.`, required: (label) => `Please answer: ${label}`,
@@ -41,7 +41,7 @@ const WORDS = {
     details: "Ayrıntılar", about: "Etkinlik hakkında", goReply: "Yanıtla", map: "Harita", replyBy: (day) => `Lütfen ${day} tarihine kadar yanıt verin.`, yourReply: "Yanıtınız", whoComing: "Kimler katılacak?",
     accept: "Katılacak", decline: "Katılamayacak", yourGuest: "Misafiriniz", guestName: "Misafirinizin adı",
     questions: "Birkaç soru", optional: "isteğe bağlı", choose: "Seçin…",
-    message: "Ev sahiplerine bir not", address: "Posta adresiniz",
+    message: "Ev sahiplerine bir not", address: "Posta adresiniz", sitNear: "Yanında oturmak istediğiniz biri var mı?", place: (where) => `Yeriniz: ${where}`,
     line1: "Adres", line2: "Daire, kat", city: "Şehir", region: "İl / bölge", postalCode: "Posta kodu", country: "Ülke",
     send: "Yanıtı gönder", update: "Yanıtı güncelle", sending: "Gönderiliyor…", thanks: "Teşekkürler! Yanıtınız kaydedildi.", change: "Yanıtı değiştir",
     pick: (name, event) => `${name} – ${event}: lütfen bir yanıt seçin.`, required: (label) => `Lütfen yanıtlayın: ${label}`,
@@ -59,7 +59,7 @@ const WORDS = {
     details: "Detalles", about: "Sobre el evento", goReply: "Responder", map: "Mapa", replyBy: (day) => `Por favor, responde antes del ${day}.`, yourReply: "Tu respuesta", whoComing: "¿Quién asistirá?",
     accept: "Asistirá", decline: "No podrá asistir", yourGuest: "Tu invitado", guestName: "Nombre de tu invitado",
     questions: "Algunas preguntas", optional: "opcional", choose: "Elige…",
-    message: "Una nota para los anfitriones", address: "Tu dirección postal",
+    message: "Una nota para los anfitriones", address: "Tu dirección postal", sitNear: "¿Hay alguien junto a quien quieras sentarte?", place: (where) => `Tu sitio: ${where}`,
     line1: "Dirección", line2: "Piso, apartamento", city: "Ciudad", region: "Provincia o región", postalCode: "Código postal", country: "País",
     send: "Enviar respuesta", update: "Actualizar respuesta", sending: "Enviando…", thanks: "¡Gracias! Tu respuesta se ha guardado.", change: "Cambiar respuesta",
     pick: (name, event) => `${name} – ${event}: elige una respuesta.`, required: (label) => `Por favor, responde: ${label}`,
@@ -171,7 +171,7 @@ function paint() {
 // ── The reply as it is being written ────────────────────────────────────────────────────────────────────────────
 function startDraft() {
   const reply = view.guest.reply || {};
-  draft = { people: {}, answers: { ...(reply.answers || {}) }, message: reply.message || "", address: { ...(reply.address || view.guest.address || {}) } };
+  draft = { people: {}, answers: { ...(reply.answers || {}) }, message: reply.message || "", sitNear: reply.sitNear || "", address: { ...(reply.address || view.guest.address || {}) } };
   for (const person of view.guest.people) {
     const given = reply.people?.[person.id] || {};
     draft.people[person.id] = { name: given.name || "", events: { ...(given.events || {}) }, answers: { ...(given.answers || {}) } };
@@ -221,7 +221,7 @@ function replyToSend() {
   for (const question of view.invitation.questions) {
     if (question.per === "household" && anyoneAsked(question) && draft.answers[question.id] !== undefined && draft.answers[question.id] !== "") answers[question.id] = draft.answers[question.id];
   }
-  return { people, answers, message: draft.message, ...(view.invitation.settings.askAddress ? { address: draft.address } : {}) };
+  return { people, answers, message: draft.message, ...(view.seating?.asks && draft.sitNear.trim() ? { sitNear: draft.sitNear.trim() } : {}), ...(view.invitation.settings.askAddress ? { address: draft.address } : {}) };
 }
 
 // ── Drawing ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -254,6 +254,9 @@ function questionField(question, id, value, onValue) {
 function personBlock(person, refresh) {
   const words = t(), own = draft.people[person.id];
   const block = el("fieldset", { class: "wwr-person" }, el("legend", {}, personName(person)));
+  // Their place, once the hosts share the seating: shown before a reply as well as after (docs/scheduler/assigned-seating.md).
+  const place = view.seating?.places?.[person.id];
+  if (place) block.append(el("p", { class: "wwr-answer wwr-place" }, words.place(place)));
   if (person.plusOne) {
     const id = `${person.id}-name`;
     const input = el("input", { id, type: "text", maxlength: "120", autocomplete: "off" });
@@ -301,6 +304,13 @@ function form() {
     message.addEventListener("input", () => { draft.message = message.value; });
     box.append(el("div", { class: "wwr-field" }, el("label", { for: "wwr-message" }, words.message, el("span", { class: "wwr-muted" }, ` (${words.optional})`)), message));
   }
+  // When the hosts arrange seating and take requests: one line for the household.
+  if (view.seating?.asks) {
+    const near = el("input", { id: "wwr-sit-near", type: "text", maxlength: "120", autocomplete: "off" });
+    near.value = draft.sitNear;
+    near.addEventListener("input", () => { draft.sitNear = near.value; });
+    box.append(el("div", { class: "wwr-field" }, el("label", { for: "wwr-sit-near" }, words.sitNear, el("span", { class: "wwr-muted" }, ` (${words.optional})`)), near));
+  }
   if (settings.askAddress) {
     const field = (key, autocomplete) => {
       const input = el("input", { id: `wwr-${key}`, type: "text", autocomplete, maxlength: key.startsWith("line") ? "160" : "80" });
@@ -332,7 +342,7 @@ function form() {
       // Told "changed" with these very answers: an earlier try arrived after all (ours, or the browser's own resend of
       // a request whose connection dropped), and the reply is saved.
       if (failure.status === 409 && failure.body?.state === "changed" && failure.body.view && sameAnswers(reply, failure.body.view.guest?.reply)) {
-        view = failure.body.view; editing = false; startDraft(); after(true);
+        view = { ...failure.body.view, seating: failure.body.view.seating || view.seating }; editing = false; startDraft(); after(true);
         return;
       }
       if (failure.status === 409 && failure.body?.state === "changed" && failure.body.view) {
@@ -357,8 +367,10 @@ function summary(justSaved) {
     const own = reply.people?.[person.id];
     const name = person.name || own?.name || words.yourGuest;
     return el("li", {}, el("strong", {}, name), el("span", {}, view.invitation.events.map((event) =>
-      `${event.name}: ${own?.events?.[event.id] === "yes" ? words.accept : own?.events?.[event.id] === "no" ? words.decline : "—"}`).join(" · ")), ...answered(own?.answers));
+      `${event.name}: ${own?.events?.[event.id] === "yes" ? words.accept : own?.events?.[event.id] === "no" ? words.decline : "—"}`).join(" · ")), ...answered(own?.answers),
+      view.seating?.places?.[person.id] ? el("span", { class: "wwr-answer wwr-place" }, words.place(view.seating.places[person.id])) : null);
   }), reply.answers && answered(reply.answers).length ? el("li", {}, ...answered(reply.answers)) : null));
+  if (reply?.sitNear) box.append(el("p", {}, answerLine(words.sitNear, reply.sitNear)));
   if (reply?.message) box.append(el("blockquote", { class: "wwr-quote" }, ...paragraphs(reply.message)));
   if (view.state === "open") box.append(el("button", { type: "button", class: "wwr-button wwr-quiet", onclick: () => { editing = true; startDraft(); after(); } }, words.change));
   else box.append(el("p", { class: "wwr-muted" }, words.closed));

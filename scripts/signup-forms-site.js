@@ -13,6 +13,7 @@
 // Every form posts to the website's /api/join (scripts/scaffold-site-build.mjs handleSignupJoin) with the site's bot
 // check. Everything comes from the website's own address, so a strict Content-Security-Policy ('self') still allows it.
 
+import { SITE_HIDE_SOURCE } from "./site-hide.js";
 import { buttonClass, wordsFor, pageSpeaks } from "./signups-site.js";
 import { composeCollectionPage } from "./collection-pages-site.js";
 
@@ -312,7 +313,7 @@ export async function serveJoinConfirm(request, { siteId, platformOrigin, shell,
 }
 
 // The forms' own script: sends a form to /api/join and says what happened, and opens a pop-up when it should.
-export const SIGNUP_FORMS_RUNTIME_SOURCE = String.raw`(function () {
+export const SIGNUP_FORMS_RUNTIME_SOURCE = String.raw`(function () {${SITE_HIDE_SOURCE}
   var store = {
     get: function (key) { try { return window.localStorage.getItem(key); } catch (error) { return null; } },
     set: function (key, value) { try { window.localStorage.setItem(key, value); } catch (error) { /* a private window */ } }
@@ -414,7 +415,7 @@ export const SIGNUP_FORMS_RUNTIME_SOURCE = String.raw`(function () {
     function showTab() {
       if (!tab) return;
       if (joined()) { tab.remove(); tab = null; return; }
-      tab.hidden = !(!within(tabClosedKey) && (within(closedKey) || visit.get(seenKey) === "1"));
+      wwHide(tab, !(!within(tabClosedKey) && (within(closedKey) || visit.get(seenKey) === "1")));
       settle(tab);
     }
     // By itself the pop-up opens once a visit at most, and never over something else that is open.
@@ -439,7 +440,7 @@ export const SIGNUP_FORMS_RUNTIME_SOURCE = String.raw`(function () {
       });
       tab.querySelector("[data-ww-join-teaser-close]").addEventListener("click", function () {
         store.set(tabClosedKey, String(Date.now()));
-        tab.hidden = true;
+        wwHide(tab, true);
       });
       window.addEventListener("resize", function () { if (tab) settle(tab); });
       // A cookie notice or a chat bubble often arrives after the page: look again once they have.
