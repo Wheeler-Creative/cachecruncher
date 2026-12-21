@@ -17117,6 +17117,13 @@ async function pages(site, directory = "public") {
 async function hasSharedLayout(site) {
   return await optional(site, MANIFEST) !== null;
 }
+async function keptAsWritten(site) {
+  try {
+    return JSON.parse(await optional(site, "managed-site.json") || "null")?.asWritten === true;
+  } catch {
+    return false;
+  }
+}
 function validateContent(html, file) {
   if (/<!doctype|<\/?(?:html|head|body)\b/i.test(html)) throw Error(`${file}: page source must contain content, not a document shell`);
   const tree = parse4(html);
@@ -17138,6 +17145,7 @@ function leadingHeaderBackdrop(html) {
   return html.slice(0, offset2) + " data-ww-header-backdrop" + html.slice(offset2);
 }
 async function adoptSharedLayout(site) {
+  if (await keptAsWritten(site)) return { converted: 0, asWritten: true };
   const files = await pages(site);
   let full = [];
   for (const file of files) {
@@ -17305,6 +17313,7 @@ async function renderSharedSource(site, file, html, sources = null) {
   return tagComposedChrome(renderDocumentLayout(values, template), route(file));
 }
 async function compileSharedSite(site, { check = false, strictLanguages = null } = {}) {
+  if (await keptAsWritten(site)) return { layout: false, asWritten: true, composed: [], drifted: [], skipped: [], pages: 0, output: "public" };
   if (!check) await adoptSharedLayout(site);
   const files = await pages(site);
   if (!files.length) throw Error("Shared site has no pages");

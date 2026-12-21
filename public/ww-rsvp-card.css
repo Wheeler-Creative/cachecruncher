@@ -46,11 +46,17 @@
 .wwc-closing { margin-top: 20px; font-style: italic; font-size: 15px; line-height: 1.5; }
 
 /* ── A designed card (wwc-design-custom, public/ww-rsvp-card.js drawCustom): its own drawing, held inside the card's box.
-   Its styles reach only inside .wwc-custom; paint containment keeps anything it positions from leaving the box (over
-   the reply form, say). A soft shadow follows the drawing's own shape. ── */
+   The drawing's root (.wwc-drawing, which its styles name as .__card__) is drawn as the card's root always was: its own
+   stacking and positioning context that clips what it draws, so art set behind (z-index -1) stays on its paper and art it
+   positions sits in it. Around it is the platform's box (.wwc-custom), which its styles cannot name: should the drawing
+   undo its own containment, this still keeps anything it positions from leaving the card (over the reply form, say).
+   A soft shadow follows the drawing's own shape. ── */
 .wwc-card.is-custom { padding: 0; background: none; box-shadow: none; border-radius: 0; text-align: initial; overflow: visible; container-type: inline-size; }
 .wwc-custom { position: relative; isolation: isolate; contain: paint; overflow: hidden; color: var(--wwc-ink);
   filter: drop-shadow(0 22px 30px rgba(0, 0, 0, .22)) drop-shadow(0 1px 2px rgba(0, 0, 0, .08)); }
+/* Always light inside the card (its styles cannot set color-scheme): the system's colours and light-dark() read the
+   same in dark mode as the check and the owner's preview read them. */
+.wwc-drawing { position: relative; isolation: isolate; contain: paint; overflow: hidden; color-scheme: light; }
 .wwc-custom .wwc-empty { display: none !important; }
 .wwc-custom-more { padding: 22px 24px 28px; background: var(--wwc-paper); color: var(--wwc-ink); text-align: center; font-family: var(--wwc-body); }
 .wwc-custom-more > * { margin: 0 0 10px; }
@@ -60,10 +66,11 @@
 .wwc-stage.is-settled .wwc-custom, .wwc-stage.is-settled .wwc-custom *, .wwc-stage.is-settled .wwc-custom *::before, .wwc-stage.is-settled .wwc-custom *::after {
   animation-play-state: paused !important;
 }
-/* Still (a thumbnail, or less motion asked for): every animation shown at its end. */
+/* Still (a thumbnail, or less motion asked for): every animation shown at its end, after all its runs, as it is left six
+   seconds in (a card's motion ends by then: src/invitations/card-styles.js), and as the check measures it. */
 .wwc-stage.is-still .wwc-card.is-custom { padding: 0; }
 .wwc-stage.is-still .wwc-custom, .wwc-stage.is-still .wwc-custom *, .wwc-stage.is-still .wwc-custom *::before, .wwc-stage.is-still .wwc-custom *::after {
-  animation-duration: 0s !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0s !important;
+  animation-duration: 0s !important; animation-delay: 0s !important; transition-duration: 0s !important;
 }
 
 /* ── Type from Google Fonts (has-type-*): the chosen weight and size over the design's own ──────────────────────── */
@@ -169,10 +176,11 @@
 @keyframes wwc-unfold { from { opacity: .2; transform: rotateX(-86deg); } 60% { opacity: 1; } to { opacity: 1; transform: none; } }
 
 /* The designer's own opening and effect (ownLayer in public/ww-rsvp-card.js): layers it drew by the card's rules, each
-   exactly over the card (1cqi is 1% of the card's width). The opening's first frame covers the card until it is pressed,
-   and only the card; once it plays, what it draws may travel past the card's edges (the guest's page never scrolls
-   sideways). The effect shows once the card does. Each is gone when its time is up, and never takes a press as it plays. */
-.wwc-scene { position: relative; align-self: stretch; width: min(100%, 560px); z-index: 2; pointer-events: none; container-type: inline-size; }
+   exactly over the card (1cqi is 1% of the card's width). The opening's first frame covers the card until it is pressed.
+   Each is held to the card's box, playing or not (contain: paint, which also holds what it fixes to the window): it
+   never paints over the reply form or anything else on the guest's page (review, 2026-12-19). The effect shows once the
+   card does. Each is gone when its time is up, and never takes a press as it plays. */
+.wwc-scene { position: relative; align-self: stretch; width: min(100%, 560px); z-index: 2; pointer-events: none; container-type: inline-size; contain: paint; overflow: clip; }
 .wwc-scene > .wwc-layer { position: absolute; inset: 0; }
 .wwc-scene-opening { z-index: 3; }
 .wwc-stage:not(.is-playing) .wwc-scene-opening { pointer-events: auto; cursor: pointer; clip-path: inset(0); }

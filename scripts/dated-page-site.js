@@ -26,9 +26,11 @@ import { composeCollectionPage, pageAdditions } from "./collection-pages-site.js
 // 11: an event page's top picture is shown whole beside the title (above it on a phone), never cut, darkened or covered
 // by the title (event-page-site.js STYLE; events deep dive, Dec 16).
 // 12: a repeating event's page folds every date still to come under "All N dates" below its next five (walk E3).
+// 13: an event or a repeating event with no page of its own (own_page false, the snapshot's `line` and `withoutPage`):
+// its line on the list carries an id, and its kept address answers with a permanent redirect to that line.
 // A website's Worker that answers with a lower x-ww-dated is brought up to date through the site runtime upgrade,
 // never through an edit.
-export const DATED_RENDER_VERSION = 12;
+export const DATED_RENDER_VERSION = 13;
 
 const escape = (text) => String(text ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const PATH = /^\/[a-z0-9]+(?:-[a-z0-9]+)*\/$/;
@@ -54,6 +56,8 @@ export function datedPageSettings(input) {
 // An address of this website's own pages: the event's page (path), as the platform worked it out.
 const PAGE_PATH = /^\/(?:[A-Za-z0-9._~%-]+\/){1,6}$/;
 const pagePath = (value) => (PAGE_PATH.test(String(value || "")) ? String(value) : "");
+// An event with no page of its own is a line on the list with this id, where its kept address sends visitors.
+const lineId = (value) => (/^[A-Za-z0-9._~%-]{1,200}$/.test(String(value || "")) ? String(value) : "");
 
 // The published snapshot, as far as a page needs it. A cancelled event is left out, as it always was, except a
 // cancelled date of a repeating event: the list says that date is off (cancelled).
@@ -63,14 +67,15 @@ export function parseEventsSnapshot(text) {
     const series = {};
     for (const [id, entry] of Object.entries(value?.series && typeof value.series === "object" ? value.series : {})) {
       if (!entry || typeof entry !== "object") continue;
-      series[id] = { title: line(entry.title, 200), sentence: line(entry.sentence, 300), path: pagePath(entry.path), featured: entry.featured === true };
+      series[id] = { title: line(entry.title, 200), sentence: line(entry.sentence, 300), path: pagePath(entry.path), featured: entry.featured === true,
+        ...(lineId(entry.line) ? { line: lineId(entry.line) } : {}) };
     }
     const read = (Array.isArray(value?.events) ? value.events : []).map((event) => ({
       title: line(event?.title, 200), description: String(event?.description || "").slice(0, 2000), location: line(event?.location, 500),
       url: linkable(event?.url), ticketsUrl: linkable(event?.tickets?.url), membersOnly: event?.tickets?.membersOnly === true, mapUrl: mapLink(event?.mapUrl),
       startAt: Date.parse(event?.startAt) ? String(event.startAt) : "", endAt: Date.parse(event?.endAt) ? String(event.endAt) : "",
       allDay: event?.allDay === true, timeZone: String(event?.timeZone || "UTC").slice(0, 100), status: String(event?.status || "confirmed"),
-      path: pagePath(event?.path), imageUrl: linkable(event?.imageUrl),
+      path: pagePath(event?.path), ...(lineId(event?.line) ? { line: lineId(event.line) } : {}), imageUrl: linkable(event?.imageUrl),
       imageCrop: Number.isFinite(event?.imageCrop?.x) && Number.isFinite(event?.imageCrop?.y) ? { x: event.imageCrop.x, y: event.imageCrop.y } : null,
       seriesId: event?.seriesId && series[event.seriesId] ? String(event.seriesId) : "", featured: event?.featured === true, changed: event?.changed === true
     })).filter((event) => event.title && event.startAt);
@@ -237,7 +242,8 @@ export function renderDatedFragment(snapshot, { language = "en", now = Date.now(
   // A series with more than SERIES_LIST_DATES dates to come is one entry: its next date stands for it.
   const coming = new Map();
   for (const event of upcoming) if (event.seriesId) coming.set(event.seriesId, [...(coming.get(event.seriesId) || []), event]);
-  const collapsed = new Set([...coming].filter(([id, dates]) => dates.length > SERIES_LIST_DATES && series[id]?.path).map(([id]) => id));
+  // One with no page of its own folds the same way, under its line.
+  const collapsed = new Set([...coming].filter(([id, dates]) => dates.length > SERIES_LIST_DATES && (series[id]?.path || series[id]?.line)).map(([id]) => id));
   const standing = new Map([...collapsed].map((id) => [id, coming.get(id)[0]]));
   const shown = [];
   for (const event of upcoming) {
@@ -260,11 +266,20 @@ export function renderDatedFragment(snapshot, { language = "en", now = Date.now(
   const map = (event) => (event.mapUrl
     ? `<a class="ww-dated-map" href="${escape(event.mapUrl)}" target="_blank" rel="noopener" aria-label="${escape(`${words.map}: ${event.location || event.title}`)}" data-ww-event-map>${escape(words.map)}</a>` : "");
   const crops = [];
+  // Each line's id once (a kept address of a page turned off goes to it): an event's own, else, on the first of its
+  // dates drawn, its repeating event's.
+  const anchored = new Set();
+  const anchorOf = (event, group) => {
+    const id = group ? group.line : event.line || (event.seriesId ? series[event.seriesId]?.line : "");
+    if (!id || anchored.has(id)) return "";
+    anchored.add(id);
+    return id;
+  };
   const item = (event) => {
     const { date, time } = when(event, language);
     const group = event.standsFor ? series[event.standsFor] : null;
     const name = group ? group.title || event.title : event.title;
-    const href = group ? group.path : eventHref(event);
+    const href = group ? group.path || eventHref(event) : eventHref(event);
     const title = href ? `<a href="${escape(href)}">${escape(name)}</a>` : escape(name);
     // The picture is the event's; its name is beside it, so it is not read out twice.
     let picture = "";
@@ -273,7 +288,8 @@ export function renderDatedFragment(snapshot, { language = "en", now = Date.now(
       picture = `<figure class="ww-dated-picture${crop}"><img src="${escape(event.imageUrl)}" alt="" loading="lazy" decoding="async"></figure>`;
     }
     const classes = ["ww-dated-item", picture ? "has-picture" : "", event.off ? "is-cancelled" : ""].filter(Boolean).join(" ");
-    return `<li class="${classes}"><div class="ww-dated-when"><time datetime="${escape(event.startAt)}">${escape(date)}</time>${time ? `<small>${escape(time)}</small>` : ""}</div>`
+    const anchor = anchorOf(event, group);
+    return `<li class="${classes}"${anchor ? ` id="${escape(anchor)}"` : ""}><div class="ww-dated-when"><time datetime="${escape(event.startAt)}">${escape(date)}</time>${time ? `<small>${escape(time)}</small>` : ""}</div>`
       + `<div><h2>${title}</h2>${event.off ? `<p class="ww-dated-off">${escape(words.cancelled)}</p>` : ""}${group?.sentence ? `<p class="ww-dated-repeats">${escape(group.sentence)}</p>` : ""}`
       + `${event.location || event.mapUrl ? `<p class="ww-dated-where">${escape(event.location)}${map(event)}</p>` : ""}${event.description && !event.off ? `<p>${escape(event.description.slice(0, 400))}</p>` : ""}${tickets(event)}</div>${picture}</li>`;
   };

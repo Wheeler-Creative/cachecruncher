@@ -32,6 +32,11 @@ const line = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().sli
 const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 // A path the website answers: one or more lowercase-safe segments, each ending in a slash.
 const PAGE_PATH = /^\/(?:[A-Za-z0-9._~%-]+\/){1,6}$/;
+// Where a page turned off sends its address: the events page (or the home page, when the website's own page shows the
+// events), at the event's line.
+// Where a page turned off sends its addresses: a page of the website (its events list, else the home page), at the
+// event's line when the list can give one. Always on the website: a path, never another host.
+const OFF_TARGET = /^\/(?:[A-Za-z0-9._~%-]+\/){0,6}(?:#[A-Za-z0-9._~%-]{1,200})?$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAP = /^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=[A-Za-z0-9%._~!*'()-]{1,600}(?:&query_place_id=[A-Za-z0-9%._~-]{1,320})?$/;
 const linkable = (value) => (/^(?:\/(?!\/)|https:\/\/)/.test(String(value || "")) && !/[\s<>"`\\]/.test(String(value)) ? String(value).slice(0, 2000) : "");
@@ -328,25 +333,36 @@ export function parseEventPages(text) {
   for (const [from, to] of Object.entries(isObject(value.moved) ? value.moved : {}).slice(0, 5000)) {
     if (PAGE_PATH.test(from) && PAGE_PATH.test(String(to || "")) && from !== to && !byPath.has(from)) moved.set(from, to);
   }
+  // The kept addresses of pages their owner turned off, each to the event's line on the events page (`/events/#line`):
+  // a texted link, a bookmark or an old menu link still lands on the event.
+  const off = new Map();
+  for (const [from, to] of Object.entries(isObject(value.withoutPage) ? value.withoutPage : {}).slice(0, 5000)) {
+    if (PAGE_PATH.test(from) && OFF_TARGET.test(String(to || "")) && !byPath.has(from)) off.set(from, String(to));
+  }
   return { enabled: true, page, siteName: line(value.organizer?.name, 200), currency: /^[A-Z]{3}$/.test(String(value.currency || "")) ? value.currency : "USD",
-    events, series, parts, seating, byPath, byLink, moved };
+    events, series, parts, seating, byPath, byLink, moved, off };
 }
 
 // What an address asks for: an event's page, a series' page, one of their calendar files, a redirect to the address
 // with its slash, a page's old address (moved: where it is now), or null (not an event page: the website answers it,
 // so the address of an event that was removed is the website's own "not found").
 export function eventPageRoute(pathname, pages) {
-  if (!pages?.enabled || !pages.byPath?.size) return null;
+  // A website whose every event is a line still answers their kept addresses (pages.off).
+  if (!pages?.enabled || (!pages.byPath?.size && !pages.moved?.size && !pages.off?.size)) return null;
   let path;
   try { path = decodeURI(String(pathname || "")); } catch { path = String(pathname || ""); }
-  const exact = pages.byPath.get(path);
+  const exact = pages.byPath?.get(path);
   if (exact) return { ...exact, path };
-  if (!path.endsWith("/") && pages.byPath.has(`${path}/`)) return { redirect: `${path}/` };
+  if (!path.endsWith("/") && pages.byPath?.has(`${path}/`)) return { redirect: `${path}/` };
   const calendar = path.endsWith("/event.ics") ? path.slice(0, -"event.ics".length) : "";
   if (calendar) {
-    const found = pages.byPath.get(calendar);
+    const found = pages.byPath?.get(calendar);
     if (found) return { ...found, path: calendar, calendar: true };
   }
+  // A page turned off: for now (temporary), to where the website lists it. It has no calendar file.
+  if (calendar && offTo(calendar, pages)) return null;
+  const off = !calendar && (offTo(path, pages) || (!path.endsWith("/") && offTo(`${path}/`, pages)));
+  if (off) return { moved: off, temporary: true, path };
   const moved = movedTo(path, pages) || (!path.endsWith("/") && movedTo(`${path}/`, pages));
   if (moved) return { moved, path };
   const movedCalendar = calendar && movedTo(calendar, pages);
@@ -359,12 +375,23 @@ export function eventPageRoute(pathname, pages) {
 function movedTo(path, pages) {
   if (!pages.moved?.size) return "";
   const exact = pages.moved.get(path);
-  if (exact && pages.byPath.has(exact)) return exact;
+  if (exact && pages.byPath?.has(exact)) return exact;
   let best = "";
   for (const from of pages.moved.keys()) if (path.startsWith(from) && from.length > best.length && path !== from) best = from;
   if (!best) return "";
   const target = `${pages.moved.get(best)}${path.slice(best.length)}`;
-  return pages.byPath.has(target) ? target : "";
+  return pages.byPath?.has(target) ? target : "";
+}
+
+// Where a page turned off sends an address: its own, or (a repeating event turned off) a date's address under it, by its
+// day as eventPageAddresses gives it. Nothing else under it.
+function offTo(path, pages) {
+  if (!pages.off?.size) return "";
+  const exact = pages.off.get(path);
+  if (exact) return exact;
+  let best = "";
+  for (const from of pages.off.keys()) if (path.startsWith(from) && from.length > best.length && path !== from) best = from;
+  return best && /^\d{4}-\d{2}-\d{2}(?:-\d{4})?\/?$/.test(path.slice(best.length)) ? pages.off.get(best) : "";
 }
 
 /* ------------------------------------------------------------------ *
@@ -1441,7 +1468,10 @@ export async function serveEventPage(request, pages, { shell, language = "en", n
     const own = shell ? await Promise.resolve().then(() => shell(route.path)).catch(() => null) : null;
     if (own?.ok && (own.headers.get("content-type") || "").includes("text/html") && !own.headers.get("x-ww-managed-event")) return own;
     await own?.body?.cancel?.();
-    return new Response(null, { status: 301, headers: { location: `${route.moved}${url.search}`, "cache-control": "public, max-age=3600" } });
+    // A page turned off goes to its line for now, not for good: turned back on, it is at the same address again.
+    const [to, line] = route.moved.split("#");
+    if (route.temporary) return new Response(null, { status: 302, headers: { location: `${to}${url.search}${line ? `#${line}` : ""}`, "cache-control": "public, max-age=60" } });
+    return new Response(null, { status: 301, headers: { location: `${to}${url.search}`, "cache-control": "public, max-age=3600" } });
   }
   if (route.calendar) {
     const file = eventCalendarFile(pages, route, { origin: url.origin, now });

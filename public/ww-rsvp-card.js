@@ -90,6 +90,15 @@ export const CUSTOM_SVG_ATTRIBUTES = Object.freeze(["class", "id", "data-slot", 
   "color-interpolation-filters", "word-spacing", "font-variant", "visibility", "side", "method", "spacing", "rotate"]);
 const SVG_NS = "http://www.w3.org/2000/svg";
 // What an attribute may hold: plain values only. A reference may point only inside the card (#id, url(#id)).
+// A drawing's class names, less those that begin with ww (the page's own: wwc-empty hides a place, wwx and wws are a
+// drawing's scope). Only those are left out; the drawing's own stay (review, 2026-12-19).
+export const ownClasses = (value) => String(value ?? "").split(/\s+/).filter((name) => name && !/^ww/i.test(name)).join(" ");
+// A drawing's styles apply on every screen alike: a rule under any condition (@media for a width, dark mode, a pointer or
+// how much motion the guest asked for; @container; @supports, which can tell one browser from another) is left out, so
+// no guest sees a card that neither the check nor the owner's preview showed (review, 2026-12-19). A card sized in cqi
+// needs no breakpoints, and a guest who asked for less motion is shown each animation's last frame (is-still), as the
+// check measures it. src/invitations/card-styles.js holds a card's styles to the list of what draws alike.
+export const forEveryScreen = (rule) => !/@(media|supports|container)\b/i.test(String(rule));
 export function safeAttribute(name, value) {
   const text = String(value ?? "");
   if (text.length > 60000 || /[<>`]|javascript:|data:|expression\s*\(|@import/i.test(text)) return false;
@@ -97,7 +106,9 @@ export function safeAttribute(name, value) {
   if (/url\s*\(/i.test(text)) return /^(?:[^u]|u(?!rl\s*\())*url\(\s*#[A-Za-z][\w-]{0,60}\s*\)[^()]*$/i.test(text);
   if (name === "data-slot") return CARD_SLOTS.includes(text);
   if (name === "data-image") return /^\d{1,2}$/.test(text);
-  if (name === "class") return /^[A-Za-z0-9_\- ]{0,400}$/.test(text);
+  // Class names that begin with ww are the page's own (wwc-empty hides a place, wwx and wws are a drawing's scope): a
+  // drawing that used them could hide words from guests that the measure and the picture still show (review, 2026-12-19).
+  if (name === "class") return /^[A-Za-z0-9_\- ]{0,400}$/.test(text) && !/(?:^|\s)ww/i.test(text);
   if (name === "id") return /^[A-Za-z][\w-]{0,60}$/.test(text);
   if (name === "aria-hidden") return text === "true";
   if (name === "role") return ["img", "presentation", "none", "group"].includes(text);
@@ -261,10 +272,21 @@ let drawings = 0;
 // A layer (the designer's own opening or effect, options.layer) is drawn the same way from its own tree and styles; it
 // holds only one-line words (who it is for, the initials, the names), and words it has no place for stay on the card.
 const LAYER_SLOTS = Object.freeze(["guest", "monogram", "kicker", "heading", "closing"]);
+// Every place for words (data-slot) shows the guest's words or nothing: a place the page does not fill (paragraphs or the
+// events in an SVG drawing, or in a layer of its own) is emptied, never left with words the designer wrote there, which no
+// check of a day, time or place could stand behind (review, 2026-12-19).
+export const fillsSlot = (slot, { inSvg = false, layer = false } = {}) => (layer ? LAYER_SLOTS : CARD_SLOTS).includes(slot) && !(inSvg && (slot === "body" || slot === "events"));
 function drawCustom(host, card, words, options, design = card.custom) {
   const scope = `wwx${++drawings}`;
   const images = Array.isArray(card.images) ? card.images : [];
-  const root = el("div", `${options.layer ? "wwc-layer" : "wwc-custom"} ${scope}`);
+  // The card's drawing sits inside a box its own styles cannot name (they reach only the drawing, .__card__ and inside),
+  // which holds it and everything it draws to the card (public/ww-rsvp-card.css .wwc-custom), over nothing else on the
+  // page: a drawing that undid its own box's containment would otherwise cover the guest's page (review, 2026-12-19).
+  // Inside, the drawing is built as it always was: its root (.wwc-drawing) is styled as the card's root was, and the
+  // words it has no place for follow in it, where its styles reach them, so a card drawn before looks as it did.
+  // (A sample, the studio's small drawing of one way it could go, is the owner's alone and stays one box.)
+  const outer = options.layer || options.sample ? null : el("div", "wwc-custom");
+  const root = el("div", `${options.layer ? "wwc-layer" : options.sample ? "wwc-custom" : "wwc-drawing"} ${scope}`);
   const filled = new Set();
   const ref = (value) => String(value).replace(/#([A-Za-z][\w-]{0,60})/g, `#${scope}-$1`);
   const fill = (node, slot) => {
@@ -284,8 +306,9 @@ function drawCustom(host, card, words, options, design = card.custom) {
     if (!(inSvg ? CUSTOM_SVG : CUSTOM_HTML).includes(tag)) return null;
     const node = inSvg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
     const allowed = inSvg ? CUSTOM_SVG_ATTRIBUTES : CUSTOM_HTML_ATTRIBUTES;
-    for (const [name, value] of Object.entries(attributes && typeof attributes === "object" ? attributes : {})) {
-      if (!allowed.includes(name) || !safeAttribute(name, value)) continue;
+    for (const [name, given] of Object.entries(attributes && typeof attributes === "object" ? attributes : {})) {
+      const value = name === "class" ? ownClasses(given) : given;
+      if (!allowed.includes(name) || (name === "class" && !value) || !safeAttribute(name, value)) continue;
       if (name === "data-image") {
         const picture = images[Number(value)];
         if (tag !== "img" || !/^https:\/\//.test(String(picture?.src || ""))) continue;
@@ -296,9 +319,13 @@ function drawCustom(host, card, words, options, design = card.custom) {
     }
     if (tag === "img") { if (!node.getAttribute("src")) return null; node.decoding = "async"; if (!node.hasAttribute("alt")) node.alt = ""; }
     for (const child of children) { const built = build(child, inSvg); if (built) node.append(built); }
-    // Paragraphs and the events list are page text: an SVG drawing can hold only the one-line slots.
+    // Paragraphs and the events list are page text: an SVG drawing can hold only the one-line slots. A place shown twice
+    // shows the same words twice.
     const slot = attributes?.["data-slot"];
-    if (!options.sample && (options.layer ? LAYER_SLOTS : CARD_SLOTS).includes(slot) && !filled.has(slot) && !(inSvg && (slot === "body" || slot === "events"))) fill(node, slot);
+    if (!options.sample && CARD_SLOTS.includes(slot)) {
+      if (fillsSlot(slot, { inSvg, layer: options.layer })) fill(node, slot);
+      else { node.replaceChildren(); node.classList.add("wwc-empty"); }
+    }
     return node;
   };
   for (const item of design.tree) { const built = build(item, false); if (built) root.append(built); }
@@ -310,9 +337,11 @@ function drawCustom(host, card, words, options, design = card.custom) {
     fill(node, slot);
     if (!node.classList.contains("wwc-empty")) missing.append(node);
   }
-  if (missing.childNodes.length) root.append(missing);
   styleCustom(host, design.css, scope, images);
-  return root;
+  if (missing.childNodes.length) root.append(missing);
+  if (!outer) return root;
+  outer.append(root);
+  return outer;
 }
 
 // The drawing's styles, made its own: the platform wrote every selector under .__card__ and every animation name as
@@ -336,7 +365,7 @@ function sweepStyles() {
 const keepStyle = (host, kept) => sheets.set(host, [...(sheets.get(host) || []), kept]);
 function styleCustom(host, css, scope, images) {
   sweepStyles();
-  const rules = (Array.isArray(css) ? css : []).map((rule) => String(rule)
+  const rules = (Array.isArray(css) ? css : []).filter(forEveryScreen).map((rule) => String(rule)
     .replaceAll(".__card__", `.${scope}`).replaceAll("__card__-", `${scope}-`)
     .replace(/url\(\s*["']?ww-image:(\d{1,2})["']?\s*\)/g, (all, index) => (/^https:\/\/[^"\\\s)]+$/.test(String(images[Number(index)]?.src || "")) ? `url("${images[Number(index)].src}")` : "none"))
     .replace(/url\(\s*#([A-Za-z][\w-]{0,60})\s*\)/g, `url(#${scope}-$1)`));
@@ -495,6 +524,9 @@ export function drawCard(host, card = {}, options = {}) {
   const layers = [["opening", ownOpening], ["effect", ownEffect]].filter(([, layer]) => layer).map(([part, layer]) => {
     const box = el("div", `wwc-scene wwc-scene-${part}`);
     box.append(drawCustom(host, card, words, { ...options, layer: true }, layer));
+    // Never a press on the guest's page while it plays, whatever its own styles say (inert outranks them): the effect at
+    // no time, the opening once it plays (closed, a waiting opening is the card's cover and takes the press).
+    box.inert = part === "effect";
     return { box, layer };
   });
   if (ownOpening && ownOpening.waits !== false) cover = layers[0].box;
@@ -513,7 +545,18 @@ export function drawCard(host, card = {}, options = {}) {
     stage.classList.add("is-shown");
     if (!still && effect === "own") effecting = setTimeout(() => stage.classList.add("is-effect-done"), ownMotionMs("effect", ownEffect.ms));
     else if (!still && effect !== "none") drift = startEffect(canvas, effect, look);
-    if (custom && !still) settle = setTimeout(() => stage.classList.add("is-settled"), CUSTOM_MOTION_MS);
+    if (custom && !still) settle = setTimeout(settleMotion, CUSTOM_MOTION_MS);
+  };
+  // Six seconds in, every animation of the card's own is held exactly there, as the check measures it and the email's
+  // picture shows it (src/invitations/card-snapshot.js HOLD). Pausing where the timer finds it was not enough (review,
+  // 2026-12-19, fifth round): motion starts a frame or more after is-shown, so the timer found it at about 5.98 s, and a
+  // card that shows its words on its last step (`animation: show 6s steps(1, end) both`) left them invisible.
+  const settleMotion = () => {
+    stage.classList.add("is-settled");
+    for (const motion of stage.getAnimations?.({ subtree: true }) || []) {
+      if (!motion.effect?.target?.closest?.(".wwc-custom")) continue;
+      try { motion.pause(); motion.currentTime = CUSTOM_MOTION_MS; } catch { /* a motion that cannot be held stays paused by is-settled */ }
+    }
   };
   const finish = () => {
     if (opened) return;
@@ -527,6 +570,7 @@ export function drawCard(host, card = {}, options = {}) {
   const open = () => {
     if (stage.classList.contains("is-playing") || opened) return;
     stage.classList.add("is-playing");
+    for (const { box } of layers) box.inert = true;
     if (!still && opening === "envelope") moving = playEnvelope(face, cover);
     // The opening's own length; a tab in the background never sends animationend.
     const shown = still ? 0 : SHOWN_MS[opening] || 0;

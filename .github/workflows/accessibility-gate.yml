@@ -9,7 +9,9 @@
 # edit, an older migration, a rule the platform agent has since learned): on a
 # push to main it applies the deterministic, key-free repairs, verifies the
 # repaired files, and commits and redeploys them only when that scan passes.
-# A pull request is only scanned.
+# A pull request is only scanned, and so is the platform's own build of a new
+# website (its first build and each correction to its preview), which the
+# platform repairs itself.
 name: Accessibility gate
 
 on:
@@ -75,6 +77,22 @@ jobs:
         with:
           node-version: "26"
 
+      # The platform's own build of a new website: its first build ("Generated website for build <id>") and each
+      # correction to its preview ("Website request <correction id>", the title deploy-manual-change.yml leaves to the
+      # build that deployed it). The platform measures and repairs those before the owner sees them, and makes its next
+      # correction on main as it stands. A repair committed here on top of them was undone by the next correction and
+      # made again: a first website's text colour flipped nine times on Dec 19 2026. So such a push is scanned and not
+      # repaired here (owner, Dec 19 2026). A hand change, a published edit, a dispatch and a pull request are as before.
+      - name: Decide whether this push is the platform's own build
+        id: source
+        if: ${{ github.event_name == 'push' }}
+        run: |
+          subject=$(git log -1 --pretty=%s)
+          if [[ "$subject" =~ ^Generated\ website\ for\ build\ [0-9a-f]{8}$ || "$subject" =~ ^Website\ request\ [0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+            echo "platform-build=true" >> "$GITHUB_OUTPUT"
+            echo "The platform's own build of this website: scanned here, repaired by the platform."
+          fi
+
       - name: Install accessibility engine and browser
         run: |
           npm install --no-save --no-package-lock playwright@1.62.1 axe-core@4.10.2
@@ -86,7 +104,7 @@ jobs:
       # rewritten, only scanned.
       - name: Repair accessibility defects
         id: repair
-        if: ${{ github.event_name != 'pull_request' && vars.A11Y_REPAIR != 'false' }}
+        if: ${{ github.event_name != 'pull_request' && vars.A11Y_REPAIR != 'false' && steps.source.outputs.platform-build != 'true' }}
         env:
           A11Y_REPAIR: "true"
           A11Y_ENFORCE: "false"

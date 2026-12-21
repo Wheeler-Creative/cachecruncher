@@ -37,10 +37,14 @@ const model = models[0];
 const apiKey = process.env.OPENROUTER_API_KEY;
 // Escape hatch for an emergency deploy. Off by default: the whole point is that
 // an inaccessible site cannot reach a nonprofit's visitors.
-const enforce = String(process.env.A11Y_ENFORCE ?? "true").toLowerCase() !== "false";
+// A website kept as its AI wrote it (managed-site.json "asWritten", scripts/sites/as-written-repository.mjs) is its
+// owner's own code: it is scanned and reported, never rewritten here and never held back (owner, 2026-12-20).
+const keptAsWritten = await readFile(path.join(target, "managed-site.json"), "utf8")
+  .then(JSON.parse).then((config) => config?.asWritten === true, () => false);
+const enforce = !keptAsWritten && String(process.env.A11Y_ENFORCE ?? "true").toLowerCase() !== "false";
 // Report without rewriting anything. Used on pull requests, where a contributor
 // should see what is wrong rather than have their work silently rewritten.
-const repairEnabled = String(process.env.A11Y_REPAIR ?? "true").toLowerCase() !== "false";
+const repairEnabled = !keptAsWritten && String(process.env.A11Y_REPAIR ?? "true").toLowerCase() !== "false";
 
 async function askRepairModel({ system, user, maxTokens }) {
   if (!apiKey) throw new Error("OPENROUTER_API_KEY is required to repair accessibility defects");
