@@ -44,6 +44,8 @@
 .wwc-event-name { font-family: var(--wwc-heading); font-size: clamp(17px, 5.2cqi, 20px); letter-spacing: .06em; color: var(--wwc-accent-text, var(--wwc-accent)); }
 .wwc-event-when, .wwc-event-place { font-size: 15px; line-height: 1.45; }
 .wwc-closing { margin-top: 20px; font-style: italic; font-size: 15px; line-height: 1.5; }
+/* The website's own address: in the card's own colour and type, with a little room around it to tap. */
+.wwc-card a.wwc-site { display: inline-block; margin: -.5em -.8em; padding: .5em .8em; color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .28em; }
 
 /* ── A designed card (wwc-design-custom, public/ww-rsvp-card.js drawCustom): its own drawing, held inside the card's box.
    The drawing's root (.wwc-drawing, which its styles name as .__card__) is drawn as the card's root always was: its own

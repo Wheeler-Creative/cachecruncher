@@ -523,7 +523,12 @@ async function legacyaddCommerceNavigation(response, env) {
       if (!href.startsWith("/") || href.startsWith("//")) return;
       const path = href.split("?")[0].split("#")[0];
       const store = path === "/shop" || path.startsWith("/shop/"), cart = path === "/cart" || path.startsWith("/cart/");
-      if (store) storeLinked = true;
+      // A link to one view of the store's list (a sale, a category, a detail) is not the way into the store, so the
+      // header still gets its Store button (the same list as isShopView in scripts/commerce/shop-connections.mjs).
+      const view = (path === "/shop" || path === "/shop/")
+        && [...new URLSearchParams(href.split("#")[0].split("?").slice(1).join("?").replace(/&amp;/g, "&"))].some(([key, value]) =>
+          value && value !== "*" && (["category", "cutoffDate", "window", "q", "sale", "list"].includes(key) || key.startsWith("attr.")));
+      if (store && !view) storeLinked = true;
       if (cart) cartLinked = true;
       // The store's script opens the cart beside the page from a link marked for it, and adding a product opens it too.
       if (cart && settings.cartOpens === "drawer") element.setAttribute("data-ww-cart-drawer", "");
@@ -743,6 +748,10 @@ function projectShopCatalog(snapshot, params) {
   // those products and no others, in the order asked for, whether or not they can be bought now.
   const viewed = params.has("paths") ? String(params.get("paths") || "").split(",").slice(0, 200).map(route) : null;
   if (viewed) rows = rows.filter((row) => viewed.includes(route(row.sourcePath)));
+  // A shopper's own list (ids=<product ids>, in the order asked for; docs/commerce/shopper-lists.md). With buy=1, only
+  // what can be bought online now.
+  const listed = params.has("ids") ? String(params.get("ids") || "").split(",").slice(0, 200) : null;
+  if (listed) rows = rows.filter((row) => listed.includes(row.id) && (params.get("buy") !== "1" || (row.active && row.purchasable && row.catalog?.inStoreOnly !== true)));
   // A rolling window: only products whose order cutoff is the next one still open.
   let cutoffWindow = null;
   if (params.get("window") === "next-cutoff") {
@@ -821,6 +830,7 @@ function projectShopCatalog(snapshot, params) {
   const ranks = suggestionRank ? new Map(entries.map((group) => [group, suggestionRank(group)])) : null;
   entries.sort((a, b) => {
     if (viewed) return viewed.indexOf(route(a[0].sourcePath)) - viewed.indexOf(route(b[0].sourcePath));
+    if (listed) return Math.min(...a.map((row) => listed.indexOf(row.id))) - Math.min(...b.map((row) => listed.indexOf(row.id)));
     if (ranks) {
       const left = ranks.get(a), right = ranks.get(b);
       if (left.pick !== right.pick) return left.pick < right.pick ? -1 : 1;
@@ -2646,10 +2656,29 @@ const { routeRsvp } = (function createRsvpRuntime({ siteId, siteName, platformOr
   const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...privateHeaders, "content-type": "application/json; charset=utf-8" } });
 
-  function servePage(request) {
+  // What a link to this page shows where it is pasted (a text, a chat): the preview is read without running the page, and
+  // the household's code is after #, so ?invite names the invitation and the platform says what to show of it. Nothing is
+  // added for any other address, or when the platform doesn't answer.
+  async function previewTags(request) {
+    const key = new URL(request.url).searchParams.get("invite") || "";
+    if (request.method !== "GET" || !/^[0-9a-f]{8}$/.test(key)) return "";
+    try {
+      const upstream = await fetch(platformOrigin + "/api/site-rsvp-preview?siteId=" + encodeURIComponent(siteId) + "&invite=" + key, { redirect: "manual", signal: AbortSignal.timeout(8000) });
+      if (!upstream.ok) { await upstream.body?.cancel().catch(() => {}); return ""; }
+      const said = await upstream.json();
+      const meta = (name, value) => (value ? '<meta property="' + name + '" content="' + escape(value) + '">' : "");
+      if (!said.title) return "";
+      return meta("og:type", "website") + meta("og:title", said.title) + meta("og:description", said.description) + meta("og:image", said.image)
+        + meta("og:image:width", said.image && said.width) + meta("og:image:height", said.image && said.height)
+        + (said.image ? '<meta name="twitter:card" content="summary_large_image">' : "");
+    } catch { return ""; }
+  }
+
+  async function servePage(request) {
     if (!["GET", "HEAD"].includes(request.method)) return new Response("Method not allowed", { status: 405, headers: { ...privateHeaders, allow: "GET, HEAD" } });
     const html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
       + '<title>Invitation' + (siteName ? ' | ' + escape(siteName) : '') + '</title><meta name="robots" content="noindex,nofollow"><meta name="color-scheme" content="light">'
+      + await previewTags(request)
       + '<link rel="stylesheet" href="/ww-rsvp-card.css"><link rel="stylesheet" href="/ww-rsvp.css"><script type="module" src="/ww-rsvp.js"></script></head>'
       + '<body class="wwr-body"><main class="wwr" data-ww-rsvp data-site-name="' + escape(siteName) + '"><p class="wwr-loading" role="status">Opening your invitation…</p>'
       + '<noscript><p class="wwr-loading">Please turn on JavaScript to open your invitation.</p></noscript></main></body></html>';
@@ -2734,7 +2763,7 @@ const { routeRsvp } = (function createRsvpRuntime({ siteId, siteName, platformOr
     return null;
   }
   return { routeRsvp };
-})({ siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN, version: 2 });
+})({ siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN, version: 3 });
 
 // The website's icon (docs/site-icon.md): the picture the owner chose, or the website's initials on its own button
 // colour, drawn here. The choice is a small public record in storage, read at most once a minute, so it takes effect
@@ -2893,7 +2922,7 @@ const siteRequestHandler = {
         turnstileEnabled: formCheckCapabilities(env).formCheckProvider === "turnstile",
         siteApi: SITE_API_PREFIX,
         // The invitation page (/rsvp/) and its replies, at this version (scripts/invitations/rsvp-runtime.mjs).
-        rsvp: 2
+        rsvp: 3
       }, {
         headers: { "cache-control": "no-store" }
       });

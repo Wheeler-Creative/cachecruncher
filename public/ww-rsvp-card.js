@@ -459,6 +459,19 @@ export const opensOnPress = (card = {}) => {
 //   still      - draw it open and still (a thumbnail, or a visitor who asked for less motion)
 //   page       - the effect falls over the whole window (the guest's page), not just the card's box
 //   onOpened   - called once the opening has finished (the reply form shows then)
+// The website's own address written on the card ("buseandsteve.us") is a link to it, in a new tab so the invitation
+// stays open. Only an element whose words are exactly that address: a drawing holds no links of its own.
+function linkSite(face, address) {
+  const bare = (value) => String(value || "").trim().toLowerCase().replace(/^www\./, "");
+  if (!bare(address)) return;
+  for (const node of face.querySelectorAll("p, span, div, small, strong, em, li, figcaption, h2, h3, h4")) {
+    if (node.children.length || bare(node.textContent) !== bare(address)) continue;
+    const link = el("a", "wwc-site", node.textContent.trim());
+    Object.assign(link, { href: "/", target: "_blank", rel: "noopener" });
+    node.replaceChildren(link);
+  }
+}
+
 // An envelope, a seal, curtains or the designer's own opening that waits stay closed until open() (the guest's press); the
 // others play when open() is called.
 export function drawCard(host, card = {}, options = {}) {
@@ -467,7 +480,8 @@ export function drawCard(host, card = {}, options = {}) {
   const opening = ownOpening ? "own" : CARD_OPENINGS[card.opening] ? card.opening : CARD_DEFAULTS.opening;
   const effect = ownEffect ? "own" : CARD_EFFECTS[card.effect] ? card.effect : "none";
   const length = ownOpening ? ownMotionMs("opening", ownOpening.ms) : OPENING_MS[opening];
-  const still = options.still === true || reducedMotion();
+  // Drawn open and unmoving (a card already seen, or a guest who asked for less motion); playing it again moves it.
+  let still = options.still === true || reducedMotion();
   host.replaceChildren();
   unstyle(host);
   const monogram = String(card.monogram || "").trim();
@@ -504,6 +518,8 @@ export function drawCard(host, card = {}, options = {}) {
       words.closing ? el("p", "wwc-closing", words.closing) : null
     ));
   }
+
+  linkSite(face, options.website);
 
   // The closed card: what covers it until it opens. Each sits in the same grid cell as the card (public/ww-rsvp-card.css).
   const wrap = el("div", "wwc-wrap");
@@ -569,7 +585,7 @@ export function drawCard(host, card = {}, options = {}) {
   };
   const open = () => {
     if (stage.classList.contains("is-playing") || opened) return;
-    stage.classList.add("is-playing");
+    stage.classList.add("is-playing", ...(still ? ["is-still"] : []));
     for (const { box } of layers) box.inert = true;
     if (!still && opening === "envelope") moving = playEnvelope(face, cover);
     // The opening's own length; a tab in the background never sends animationend.
@@ -583,10 +599,11 @@ export function drawCard(host, card = {}, options = {}) {
   // Playing again from the start, for the designer's Play button; a designed card is drawn again, so its own motion
   // starts over too.
   const play = () => {
-    stop(); opened = false; stage.classList.remove("is-playing", "is-open", "is-still", "is-shown", "is-settled", "is-effect-done");
+    stop(); opened = false; still = reducedMotion(); stage.classList.remove("is-playing", "is-open", "is-still", "is-shown", "is-settled", "is-effect-done");
     if (custom) {
       unstyle(host);
       face.replaceChildren(drawCustom(host, card, words, options));
+      linkSite(face, options.website);
       for (const { box, layer } of layers) box.replaceChildren(drawCustom(host, card, words, { ...options, layer: true }, layer));
     }
     void stage.offsetWidth; open();

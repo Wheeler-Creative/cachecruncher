@@ -89,6 +89,10 @@ html { -webkit-text-size-adjust: 100%; overflow-x: clip; }
 .wwr-person { margin: 0; padding: 16px; border: 1px solid color-mix(in srgb, var(--wwc-ink) 18%, transparent); border-radius: 6px; display: grid; gap: 12px; min-width: 0; }
 .wwr-person legend { padding: 0 6px; font-family: var(--wwc-heading); font-size: 18px; }
 .wwr-event-row { display: grid; gap: 8px; }
+.wwr-contact { display: grid; gap: 14px; }
+.wwr-add { margin: 0; text-align: center; }
+.wwr-add:empty { display: none; }
+.wwr-person > .wwr-link { justify-self: start; }
 .wwr-event-label { font-size: 15px; }
 .wwr-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .wwr-choice { position: relative; display: block; cursor: pointer; }
@@ -102,7 +106,7 @@ html { -webkit-text-size-adjust: 100%; overflow-x: clip; }
 
 .wwr-field { display: grid; gap: 6px; }
 .wwr-field label { font-size: 15px; }
-.wwr-field input[type="text"], .wwr-field input[type="number"], .wwr-field select, .wwr-field textarea {
+.wwr-field input[type="text"], .wwr-field input[type="number"], .wwr-field input[type="tel"], .wwr-field input[type="email"], .wwr-field select, .wwr-field textarea {
   width: 100%; font: inherit; font-size: 16px; padding: 10px 12px; min-height: 44px; border-radius: 6px; color: var(--wwc-ink);
   /* The panel's own paper with a clear edge: a filled field reads as one that can't be used. */
   background: var(--wwc-paper); border: 1px solid color-mix(in srgb, var(--wwc-ink) 55%, transparent);

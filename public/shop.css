@@ -123,7 +123,13 @@ dialog.ww-store-quick{box-sizing:border-box;width:min(56rem,calc(100vw - 2rem));
 [data-ww-store-cards="photo"] .ww-store-card{padding:0;border:0}[data-ww-store-cards="photo"] .ww-store-image-link:focus-visible{outline:3px solid currentColor;outline-offset:3px}
 .ww-store-dates{display:flex;flex-wrap:wrap;gap:0 .75rem;margin:.15rem 0 .35rem;font-size:.9rem;line-height:1.4}
 .ww-store-detail{margin:0 0 .2rem;font-size:.9rem;line-height:1.4}.ww-store-detail-name{font-weight:600}
-.ww-store-ordered{margin:.25rem 0;font-size:.9rem;font-weight:600}.ww-store-minimum,.ww-store-shipping-limit,.ww-store-free-shipping{font-weight:600}
+.ww-store-ordered{margin:.25rem 0;font-size:.9rem;font-weight:600}
+.ww-store-card{position:relative}.ww-store-card>.ww-store-ordered{position:absolute;z-index:1;top:.5rem;left:.5rem;margin:0;padding:.2rem .55rem;border-radius:999px;background:#1b1c1f;color:#fff;font-size:.8rem;line-height:1.5;pointer-events:none}
+[data-ww-suggestions=cart] .ww-store-card>.ww-store-ordered{display:none}
+.ww-store-heart{position:absolute;z-index:1;top:.35rem;right:.35rem;display:grid;place-items:center;width:2.75rem;height:2.75rem;margin:0;padding:0;border:0;border-radius:50%;background:rgba(255,255,255,.92);color:#1b1c1f;cursor:pointer}
+.ww-store-heart path{fill:none}.ww-store-heart[aria-pressed="true"]{color:#b3122a}.ww-store-heart[aria-pressed="true"] path{fill:currentColor}.ww-store-heart:focus-visible{outline:3px solid currentColor;outline-offset:2px}
+.ww-store-add-all{margin:.5rem 0 1rem}.ww-store-sign-in{margin:1rem 0}
+.ww-store-minimum,.ww-store-shipping-limit,.ww-store-free-shipping{font-weight:600}
 .ww-store-save{min-height:2.75rem;padding:.65rem 1rem;margin:.4rem .5rem 0 0;cursor:pointer}.ww-store-save[aria-pressed="true"]{font-weight:600}
 .ww-store-saved{margin-top:2rem}.ww-store-saved h2{font-size:1.25rem}.ww-store-saved .ww-store-title{font-size:1rem;margin:0}
 .ww-store-summary{margin:.25rem 0 .5rem;font-size:.92rem;line-height:1.45;opacity:.85;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}

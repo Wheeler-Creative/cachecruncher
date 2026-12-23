@@ -11,6 +11,10 @@
 // was sent someone else's link is told whose it is and can type their own ("Not you?").
 // A household shares one link, so each save carries the version of the reply it started from; if someone else in the
 // household changed it meanwhile, the platform keeps theirs and the page shows it before this guest changes it again.
+// An invitation's shared link (view.open) knows nobody: the guest gives their name, phone and email with the reply, and
+// the platform hands back a code that is theirs alone, kept on this device so they can change their answer. Where that
+// link is for the guest list only (view.listOnly), the guest is first found on the list by their phone number, email or
+// full name and shown their own invitation; someone not found asks to be added and waits for the hosts (view.pending).
 import { cardLook, cardWords, dayWords, drawCard, eventWhen } from "/ww-rsvp-card.js";
 
 const WORDS = {
@@ -28,9 +32,18 @@ const WORDS = {
     send: "Send reply", update: "Update reply", sending: "Sending…", thanks: "Thank you! Your reply is saved.", change: "Change reply",
     pick: (name, event) => `${name} – ${event}: please choose an answer.`, required: (label) => `Please answer: ${label}`,
     needName: "Please write your guest's name.", failed: "Your reply couldn't be sent. Please try again.",
-    closed: "Replies are closed. If something has changed, please get in touch with the hosts.", nothingYet: "You haven't replied yet.", yes: "Yes", no: "No",
+    placeLater: "The location is shared with confirmed guests", closed: "Replies are closed. If something has changed, please get in touch with the hosts.", nothingYet: "You haven't replied yet.", yes: "Yes", no: "No",
     forYou: (label) => `This invitation is for ${label}.`, notYou: "Not you?",
-    changed: "Someone in your household changed this reply a moment ago. Here it is now; change it again if you need to."
+    changed: "Someone in your household changed this reply a moment ago. Here it is now; change it again if you need to.",
+    you: "You", yourName: "Your name", theirName: "Their name", addPerson: "Add someone coming with you", remove: "Remove", phone: "Phone number", email: "Email address",
+    needFullName: "Please write a name for everyone.", needEmail: "Please give an email address, like name@example.com.", needPhone: "Please give a phone number.",
+    someoneElse: "Reply for someone else", repliedAs: (label) => `You replied as ${label}.`,
+    already: "A reply from this email address is already saved. To change it, use the phone or computer you replied from, or get in touch with the hosts.",
+    findTitle: "Find your invitation", findLabel: "Phone number, email address or full name", findButton: "Find my invitation", finding: "Looking…",
+    findSeveral: "More than one invitation matches. Please use your own phone number or email address.",
+    replied: "A reply is already saved for this invitation. To change it, use the link or the phone you replied from, or get in touch with the hosts.",
+    askTitle: "Ask to be added", askNote: "We couldn't find that on the guest list. Try your phone number or email address, or send the hosts your details.",
+    askButton: "Send request", searchAgain: "Search again", asked: "Your request is sent", pending: "The hosts still need to confirm you."
   },
   tr: {
     enterCode: "Davetiyenizdeki kodu girin.", codeLabel: "Davetiye kodu", codeButton: "Aç",
@@ -46,9 +59,18 @@ const WORDS = {
     send: "Yanıtı gönder", update: "Yanıtı güncelle", sending: "Gönderiliyor…", thanks: "Teşekkürler! Yanıtınız kaydedildi.", change: "Yanıtı değiştir",
     pick: (name, event) => `${name} – ${event}: lütfen bir yanıt seçin.`, required: (label) => `Lütfen yanıtlayın: ${label}`,
     needName: "Lütfen misafirinizin adını yazın.", failed: "Yanıtınız gönderilemedi. Lütfen tekrar deneyin.",
-    closed: "Yanıtlar kapandı. Bir değişiklik varsa lütfen ev sahipleriyle iletişime geçin.", nothingYet: "Henüz yanıt vermediniz.", yes: "Evet", no: "Hayır",
+    placeLater: "Konum, onaylanan davetlilerle paylaşılır", closed: "Yanıtlar kapandı. Bir değişiklik varsa lütfen ev sahipleriyle iletişime geçin.", nothingYet: "Henüz yanıt vermediniz.", yes: "Evet", no: "Hayır",
     forYou: (label) => `Bu davetiye ${label} için.`, notYou: "Siz değil misiniz?",
-    changed: "Hanenizden biri bu yanıtı az önce değiştirdi. Güncel hâli aşağıda; gerekirse yeniden değiştirebilirsiniz."
+    changed: "Hanenizden biri bu yanıtı az önce değiştirdi. Güncel hâli aşağıda; gerekirse yeniden değiştirebilirsiniz.",
+    you: "Siz", yourName: "Adınız", theirName: "Adı", addPerson: "Sizinle gelecek birini ekleyin", remove: "Kaldır", phone: "Telefon numarası", email: "E-posta adresi",
+    needFullName: "Lütfen herkes için bir ad yazın.", needEmail: "Lütfen ad@ornek.com gibi bir e-posta adresi yazın.", needPhone: "Lütfen bir telefon numarası yazın.",
+    someoneElse: "Başkası için yanıt ver", repliedAs: (label) => `${label} olarak yanıt verdiniz.`,
+    already: "Bu e-posta adresinden bir yanıt zaten kaydedilmiş. Değiştirmek için yanıt verdiğiniz telefonu veya bilgisayarı kullanın ya da ev sahipleriyle iletişime geçin.",
+    findTitle: "Davetiyenizi bulun", findLabel: "Telefon numarası, e-posta adresi veya ad soyad", findButton: "Davetiyemi bul", finding: "Aranıyor…",
+    findSeveral: "Birden fazla davetiye eşleşiyor. Lütfen kendi telefon numaranızı veya e-posta adresinizi kullanın.",
+    replied: "Bu davetiye için bir yanıt zaten kaydedilmiş. Değiştirmek için yanıt verdiğiniz bağlantıyı veya telefonu kullanın ya da ev sahipleriyle iletişime geçin.",
+    askTitle: "Listeye eklenmeyi isteyin", askNote: "Bunu davetli listesinde bulamadık. Telefon numaranızı veya e-posta adresinizi deneyin ya da bilgilerinizi ev sahiplerine gönderin.",
+    askButton: "İsteği gönder", searchAgain: "Yeniden ara", asked: "İsteğiniz gönderildi", pending: "Ev sahiplerinin sizi onaylaması gerekiyor."
   },
   es: {
     enterCode: "Escribe el código de tu invitación.", codeLabel: "Código de invitación", codeButton: "Abrir",
@@ -64,9 +86,18 @@ const WORDS = {
     send: "Enviar respuesta", update: "Actualizar respuesta", sending: "Enviando…", thanks: "¡Gracias! Tu respuesta se ha guardado.", change: "Cambiar respuesta",
     pick: (name, event) => `${name} – ${event}: elige una respuesta.`, required: (label) => `Por favor, responde: ${label}`,
     needName: "Escribe el nombre de tu invitado.", failed: "No se pudo enviar tu respuesta. Inténtalo de nuevo.",
-    closed: "Las respuestas están cerradas. Si algo ha cambiado, ponte en contacto con los anfitriones.", nothingYet: "Todavía no has respondido.", yes: "Sí", no: "No",
+    placeLater: "La ubicación se comparte con los invitados confirmados", closed: "Las respuestas están cerradas. Si algo ha cambiado, ponte en contacto con los anfitriones.", nothingYet: "Todavía no has respondido.", yes: "Sí", no: "No",
     forYou: (label) => `Esta invitación es para ${label}.`, notYou: "¿No eres tú?",
-    changed: "Alguien de tu hogar acaba de cambiar esta respuesta. Aquí está como quedó; cámbiala otra vez si lo necesitas."
+    changed: "Alguien de tu hogar acaba de cambiar esta respuesta. Aquí está como quedó; cámbiala otra vez si lo necesitas.",
+    you: "Tú", yourName: "Tu nombre", theirName: "Su nombre", addPerson: "Añade a quien venga contigo", remove: "Quitar", phone: "Número de teléfono", email: "Correo electrónico",
+    needFullName: "Escribe un nombre para cada persona.", needEmail: "Escribe un correo electrónico, como nombre@ejemplo.com.", needPhone: "Escribe un número de teléfono.",
+    someoneElse: "Responder por otra persona", repliedAs: (label) => `Respondiste como ${label}.`,
+    already: "Ya hay una respuesta guardada con este correo. Para cambiarla, usa el teléfono u ordenador desde el que respondiste o ponte en contacto con los anfitriones.",
+    findTitle: "Busca tu invitación", findLabel: "Número de teléfono, correo o nombre completo", findButton: "Buscar mi invitación", finding: "Buscando…",
+    findSeveral: "Coincide más de una invitación. Usa tu propio número de teléfono o correo.",
+    replied: "Ya hay una respuesta guardada para esta invitación. Para cambiarla, usa el enlace o el teléfono con el que respondiste o ponte en contacto con los anfitriones.",
+    askTitle: "Pide que te añadan", askNote: "No lo encontramos en la lista de invitados. Prueba con tu teléfono o correo, o envía tus datos a los anfitriones.",
+    askButton: "Enviar solicitud", searchAgain: "Buscar otra vez", asked: "Tu solicitud está enviada", pending: "Los anfitriones aún tienen que confirmarte."
   }
 };
 const LANGUAGE_NAMES = { en: "English", tr: "Türkçe", es: "Español" };
@@ -79,6 +110,11 @@ let language = (navigator.language || "en").slice(0, 2).toLowerCase();
 if (!WORDS[language]) language = "en";
 const t = () => WORDS[language] || WORDS.en;
 let view = null, code = "", card = null, draft = null, editing = false, opened = false;
+// The shared link's code, while this device's own reply through it is what shows.
+let shared = "";
+const ownKey = (link) => `ww-rsvp-own-${tidyCode(link)}`;
+const ownCode = (link) => { try { return localStorage.getItem(ownKey(link)) || ""; } catch { return ""; } };
+function keepOwn(link, own) { try { if (own) localStorage.setItem(ownKey(link), own); else localStorage.removeItem(ownKey(link)); } catch { /* a private window keeps nothing */ } }
 
 // A question and its answer on one line: "Meal: Fish", but "Which meal would you like? Fish".
 const answerLine = (label, value) => (/[?:]\s*$/.test(label) ? `${label.trim()} ${value}` : `${label}: ${value}`);
@@ -152,8 +188,11 @@ function sameAnswers(sent, saved) {
   if (!saved) return false;
   const people = Object.entries(sent.people || {});
   return people.every(([id, person]) => Object.entries(person.events || {}).every(([event, answer]) => saved.people?.[id]?.events?.[event] === answer))
-    && String(sent.message || "").trim() === String(saved.message || "").trim();
+    && String(sent.message || "").trim() === String(saved.message || "").trim()
+    && lastDigits(sent.contact?.phone) === lastDigits(saved.contact?.phone || sent.contact?.phone);
 }
+// A number is saved in one format, so it can come back written another way than it was typed.
+const lastDigits = (phone) => String(phone || "").replace(/\D/g, "").slice(-7);
 
 function notice(words) {
   document.documentElement.lang = language;
@@ -171,7 +210,8 @@ function paint() {
 // ── The reply as it is being written ────────────────────────────────────────────────────────────────────────────
 function startDraft() {
   const reply = view.guest.reply || {};
-  draft = { people: {}, answers: { ...(reply.answers || {}) }, message: reply.message || "", sitNear: reply.sitNear || "", address: { ...(reply.address || view.guest.address || {}) } };
+  draft = { people: {}, answers: { ...(reply.answers || {}) }, message: reply.message || "", sitNear: reply.sitNear || "", address: { ...(reply.address || view.guest.address || {}) },
+    contact: { phone: "", email: "", ...(reply.contact || {}) } };
   for (const person of view.guest.people) {
     const given = reply.people?.[person.id] || {};
     draft.people[person.id] = { name: given.name || "", events: { ...(given.events || {}) }, answers: { ...(given.answers || {}) } };
@@ -186,6 +226,11 @@ const anyoneAsked = (question) => view.guest.people.some((person) => askedOf(que
 // The same checks the platform makes, in the guest's language, before anything is sent.
 function problem() {
   const words = t(), settings = view.invitation.settings;
+  if (view.open) for (const person of view.guest.people) if (!draft.people[person.id].name.trim()) return { message: words.needFullName, focus: `${person.id}-name` };
+  if (settings.askContact) {
+    if (!/^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/.test(draft.contact.email.trim())) return { message: words.needEmail, focus: "wwr-email" };
+    if ((draft.contact.phone.match(/\d/g) || []).length < 7) return { message: words.needPhone, focus: "wwr-phone" };
+  }
   for (const person of view.guest.people) {
     for (const event of view.invitation.events) {
       if (!["yes", "no"].includes(draft.people[person.id].events[event.id])) return { message: words.pick(personName(person), event.name), focus: `${person.id}-${event.id}-yes` };
@@ -221,7 +266,9 @@ function replyToSend() {
   for (const question of view.invitation.questions) {
     if (question.per === "household" && anyoneAsked(question) && draft.answers[question.id] !== undefined && draft.answers[question.id] !== "") answers[question.id] = draft.answers[question.id];
   }
-  return { people, answers, message: draft.message, ...(view.seating?.asks && draft.sitNear.trim() ? { sitNear: draft.sitNear.trim() } : {}), ...(view.invitation.settings.askAddress ? { address: draft.address } : {}) };
+  return { people, answers, message: draft.message, ...(view.seating?.asks && draft.sitNear.trim() ? { sitNear: draft.sitNear.trim() } : {}), ...(view.invitation.settings.askAddress ? { address: draft.address } : {}),
+    ...(view.invitation.settings.askContact ? { contact: { email: draft.contact.email.trim(), phone: draft.contact.phone.trim() } } : {}),
+    ...(view.open ? { household: view.guest.people.map((person) => ({ id: person.id, name: draft.people[person.id].name.trim() })), language } : {}) };
 }
 
 // ── Drawing ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -252,8 +299,17 @@ function questionField(question, id, value, onValue) {
 }
 
 function personBlock(person, refresh) {
-  const words = t(), own = draft.people[person.id];
-  const block = el("fieldset", { class: "wwr-person" }, el("legend", {}, personName(person)));
+  const words = t(), own = draft.people[person.id], first = view.guest.people[0] === person;
+  // On the shared link the block is headed by the name as it is typed.
+  const heading = () => own.name.trim() || (first ? words.you : words.yourGuest);
+  const block = el("fieldset", { class: "wwr-person" }, el("legend", {}, view.open ? heading() : personName(person)));
+  if (view.open) {
+    const id = `${person.id}-name`;
+    const input = el("input", { id, type: "text", maxlength: "120", autocomplete: first ? "name" : "off", "aria-required": "true" });
+    input.value = own.name;
+    input.addEventListener("input", () => { own.name = input.value; block.querySelector("legend").textContent = heading(); });
+    block.append(el("div", { class: "wwr-field" }, el("label", { for: id }, first ? words.yourName : words.theirName, el("span", { class: "wwr-required", "aria-hidden": "true" }, " *")), input));
+  }
   // Their place, once the hosts share the seating: shown before a reply as well as after (docs/scheduler/assigned-seating.md).
   const place = view.seating?.places?.[person.id];
   if (place) block.append(el("p", { class: "wwr-answer wwr-place" }, words.place(place)));
@@ -278,7 +334,37 @@ function personBlock(person, refresh) {
   for (const question of asked) {
     block.append(questionField(question, `${person.id}-${question.id}`, own.answers[question.id], (value) => { own.answers[question.id] = value; }));
   }
+  if (view.open && !first) {
+    block.append(el("button", { type: "button", class: "wwr-link", onclick: () => {
+      view.guest.people = view.guest.people.filter((other) => other !== person);
+      delete draft.people[person.id];
+      refresh();
+    } }, words.remove));
+  }
   return block;
+}
+
+// Someone coming with whoever opened the shared link starts with their answers.
+function addPerson(refresh) {
+  let number = 2;
+  while (draft.people[`p${number}`]) number += 1;
+  const id = `p${number}`;
+  view.guest.people = [...view.guest.people, { id, name: "", plusOne: false }];
+  draft.people[id] = { name: "", events: { ...draft.people[view.guest.people[0].id].events }, answers: {} };
+  refresh();
+  document.getElementById(`${id}-name`)?.focus();
+}
+
+// The phone number and email address asked with the reply.
+function contactFields() {
+  const words = t();
+  const field = (key, type, autocomplete, label) => {
+    const input = el("input", { id: `wwr-${key}`, type, autocomplete, maxlength: key === "email" ? "320" : "60", "aria-required": "true" });
+    input.value = draft.contact[key] || "";
+    input.addEventListener("input", () => { draft.contact[key] = input.value; });
+    return el("div", { class: "wwr-field" }, el("label", { for: `wwr-${key}` }, label, el("span", { class: "wwr-required", "aria-hidden": "true" }, " *")), input);
+  };
+  return el("div", { class: "wwr-contact" }, field("phone", "tel", "tel", words.phone), field("email", "email", "email", words.email));
 }
 
 function form() {
@@ -286,18 +372,25 @@ function form() {
   const box = el("form", { class: "wwr-panel wwr-form", novalidate: true });
   const people = el("div", { class: "wwr-people" });
   const household = el("div", {});
+  const more = el("p", { class: "wwr-add" });
   const refresh = () => {
     // Who is coming decides which questions show; what was typed is kept in the draft, and the answer just chosen
     // keeps the keyboard's place.
     const focused = document.activeElement?.id;
     people.replaceChildren(...view.guest.people.map((person) => personBlock(person, refresh)));
+    // Up to a household's twelve, once somebody is coming.
+    more.replaceChildren(...(view.open && view.guest.people.length < 12 && view.guest.people.some((person) => comingAny(person.id))
+      ? [el("button", { type: "button", class: "wwr-button wwr-quiet", onclick: () => addPerson(refresh) }, words.addPerson)] : []));
     const asked = view.invitation.questions.filter((question) => question.per === "household" && anyoneAsked(question));
     household.replaceChildren(...(asked.length ? [el("fieldset", { class: "wwr-person" }, el("legend", {}, words.questions),
       asked.map((question) => questionField(question, `h-${question.id}`, draft.answers[question.id], (value) => { draft.answers[question.id] = value; })))] : []));
     if (focused) document.getElementById(focused)?.focus();
   };
   refresh();
-  box.append(el("h2", { id: "wwr-reply", tabindex: "-1" }, words.whoComing), people, household);
+  const asking = view.open && view.listOnly;
+  if (asking) box.append(el("h2", { id: "wwr-reply", tabindex: "-1" }, words.askTitle), el("p", {}, words.askNote),
+    el("p", {}, el("button", { type: "button", class: "wwr-link", onclick: () => { view.asking = false; after(); } }, words.searchAgain)));
+  box.append(el("h2", asking ? {} : { id: "wwr-reply", tabindex: "-1" }, words.whoComing), people, more, ...(settings.askContact ? [contactFields()] : []), household);
   if (settings.askMessage) {
     const message = el("textarea", { id: "wwr-message", rows: "3", maxlength: "2000" });
     message.value = draft.message;
@@ -323,7 +416,8 @@ function form() {
       field("postalCode", "postal-code"), field("country", "country-name")));
   }
   const error = el("p", { class: "wwr-error", role: "alert" });
-  const button = el("button", { type: "submit", class: "wwr-button" }, view.guest.repliedAt ? words.update : words.send);
+  const sendWords = () => (view.guest.repliedAt ? words.update : asking ? words.askButton : words.send);
+  const button = el("button", { type: "submit", class: "wwr-button" }, sendWords());
   box.append(error, button);
   box.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -335,10 +429,13 @@ function form() {
     const reply = replyToSend();
     try {
       const saved = await saveReply(reply);
-      view.guest.reply = saved.reply; view.guest.repliedAt = saved.repliedAt; view.guest.version = saved.version || "";
+      // Through the shared link: from here on this is their own reply, under their own code.
+      if (view.open && saved.code) { shared = code; code = saved.code; keepOwn(shared, saved.code); view = saved.view; startDraft(); draw(); }
+      else { view.guest.reply = saved.reply; view.guest.repliedAt = saved.repliedAt; view.guest.version = saved.version || ""; }
       editing = false;
       after(true);
     } catch (failure) {
+      if (failure.status === 409 && failure.body?.state === "already") { error.textContent = words.already; button.disabled = false; button.textContent = sendWords(); return; }
       // Told "changed" with these very answers: an earlier try arrived after all (ours, or the browser's own resend of
       // a request whose connection dropped), and the reply is saved.
       if (failure.status === 409 && failure.body?.state === "changed" && failure.body.view && sameAnswers(reply, failure.body.view.guest?.reply)) {
@@ -350,15 +447,57 @@ function form() {
         return;
       }
       error.textContent = failure.status === 429 ? words.busy : failure.status === 409 ? (failure.body?.state === "closed" ? words.closed : words.notOpen) : words.failed;
-      button.disabled = false; button.textContent = view.guest.repliedAt ? words.update : words.send;
+      button.disabled = false; button.textContent = sendWords();
     }
+  });
+  return box;
+}
+
+// What they looked themselves up with goes where the form asks for it, so it is typed once. Only what they typed: the
+// list's own phone and email are never shown to somebody who found a household by name.
+function fillContact(typed) {
+  if (typed.includes("@")) draft.contact.email ||= typed;
+  else if (!/\p{L}/u.test(typed)) draft.contact.phone ||= typed;
+}
+
+// Where the shared link is for the guest list only: who is this? Their own invitation, or the form that asks to be added.
+function finder() {
+  const words = t();
+  const input = el("input", { id: "wwr-find", type: "text", maxlength: "200", autocomplete: "on" });
+  const error = el("p", { class: "wwr-error", role: "alert" });
+  const button = el("button", { type: "submit", class: "wwr-button" }, words.findButton);
+  const box = el("form", { class: "wwr-panel wwr-form", novalidate: true }, el("h2", { id: "wwr-reply", tabindex: "-1" }, words.findTitle),
+    el("div", { class: "wwr-field" }, el("label", { for: "wwr-find" }, words.findLabel), input), error, button);
+  box.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const typed = input.value.trim();
+    if (looking || !typed) return input.focus();
+    error.textContent = ""; button.disabled = true; button.textContent = words.finding;
+    try {
+      const found = await call("save", { reply: { find: typed }, version: "" });
+      // Their own invitation from here on, under their own code, as after a reply through the link.
+      if (found.found) { shared = code; code = found.code; keepOwn(shared, code); view = found.view; startDraft(); fillContact(typed); draw(); after(); root.querySelector("#wwr-reply")?.focus(); return; }
+      if (found.several) error.textContent = words.findSeveral;
+      else {
+        // Not on the list: ask, with what they typed already filled in.
+        view.asking = true;
+        fillContact(typed);
+        if (!typed.includes("@") && /\p{L}/u.test(typed)) draft.people[view.guest.people[0].id].name ||= typed;
+        after(); root.querySelector("#wwr-reply")?.focus();
+        return;
+      }
+    } catch (failure) {
+      error.textContent = failure.body?.state === "replied" ? words.replied : failure.status === 429 ? words.busy : failure.status === 409 ? words.closed : words.failed;
+    }
+    button.disabled = false; button.textContent = words.findButton;
   });
   return box;
 }
 
 function summary(justSaved) {
   const words = t(), reply = view.guest.reply;
-  const box = el("section", { class: "wwr-panel wwr-summary", "aria-live": "polite" }, el("h2", { tabindex: "-1" }, justSaved ? words.thanks : words.yourReply));
+  const box = el("section", { class: "wwr-panel wwr-summary", "aria-live": "polite" }, el("h2", { tabindex: "-1" }, justSaved ? (view.pending ? words.asked : words.thanks) : words.yourReply),
+    view.pending ? el("p", {}, words.pending) : null);
   // Their answers to the hosts' questions, in the order asked: "Which meal would you like?: Fish".
   const answered = (answers) => view.invitation.questions.filter((question) => answers?.[question.id] !== undefined && answers[question.id] !== "")
     .map((question) => el("span", { class: "wwr-answer" }, answerLine(question.label, typeof answers[question.id] === "boolean" ? (answers[question.id] ? words.yes : words.no) : answers[question.id])));
@@ -377,6 +516,9 @@ function summary(justSaved) {
   return box;
 }
 
+// A location kept to the guests on the list says so in the page's language until this one is among them.
+const placeOf = (event) => (view.placeHidden ? t().placeLater : event.place);
+
 // A ready-made invitation (plain) already says above what, when and where: only what it leaves out is said here.
 function details() {
   const words = t(), plain = view.invitation.plain === true, all = view.invitation.events;
@@ -386,7 +528,7 @@ function details() {
   for (const event of events) {
     const when = plain ? "" : eventWhen(event, language);
     box.append(el("div", { class: "wwr-detail" }, plain && all.length === 1 ? null : el("h3", {}, event.name), when ? el("p", {}, when) : null,
-      event.place && !plain ? el("p", {}, event.place) : null, event.address ? el("p", { class: "wwr-muted" }, event.address) : null,
+      placeOf(event) && !plain ? el("p", {}, placeOf(event)) : null, event.address ? el("p", { class: "wwr-muted" }, event.address) : null,
       event.mapUrl ? el("p", {}, el("a", { href: event.mapUrl, target: "_blank", rel: "noopener noreferrer" }, words.map)) : null,
       ...paragraphs(event.note)));
   }
@@ -420,23 +562,42 @@ function after(justSaved = false, note = "") {
   const host = root.querySelector(".wwr-after");
   // Before they reply, what the event is comes first; after it, their reply does.
   const replying = view.state === "open" && (editing || !view.guest.repliedAt);
+  const answer = () => (view.open && view.listOnly && !view.asking ? finder() : form());
   host.replaceChildren(...[details(), note ? el("p", { class: "wwr-panel wwr-changed", role: "alert" }, note) : null,
-    ...(replying && !editing ? [about(true), form()] : [replying ? form() : summary(justSaved), about(false)]),
-    view.invitation.plain ? null : el("p", { class: "wwr-again" }, el("button", { type: "button", class: "wwr-link", onclick: () => card?.play() }, t().again))].filter(Boolean));
+    ...(replying && !editing ? [about(true), answer()] : [replying ? answer() : summary(justSaved), about(false)]),
+    view.invitation.plain ? null : el("p", { class: "wwr-again" }, el("button", { type: "button", class: "wwr-link", onclick: replay }, t().again))].filter(Boolean));
   host.hidden = false;
   if (justSaved) host.querySelector(".wwr-summary h2")?.focus();
   if (note) host.querySelector(".wwr-changed")?.scrollIntoView({ block: "center" });
+}
+
+// The button is under the reply, the card at the top of the page: go to the card, then play it where it can be seen.
+function replay() {
+  scrollTo({ top: 0, behavior: "instant" });
+  card?.play();
 }
 
 // Whose invitation this is, and a way out for someone who was sent another household's link: the code is forgotten
 // here and they type the one from their own invitation.
 function whose() {
   const words = t();
+  if (view.open) return null;
+  // Found on the list from this device and yet to answer: whose it is, and a way back to the search.
+  if (shared && !view.guest.repliedAt) return el("p", { class: "wwr-who" }, words.forYou(view.guest.label), " ", el("button", { type: "button", class: "wwr-link", onclick: someoneElse }, words.notYou));
+  if (shared) return el("p", { class: "wwr-who" }, words.repliedAs(view.guest.label), " ", el("button", { type: "button", class: "wwr-link", onclick: someoneElse }, words.someoneElse));
   return el("p", { class: "wwr-who" }, words.forYou(view.guest.label), " ", looking ? null : el("button", { type: "button", class: "wwr-link", onclick: notMine }, words.notYou));
+}
+// Another reply through the same shared link from this device: the empty form again.
+function someoneElse() {
+  const link = shared;
+  keepOwn(link, "");
+  forget();
+  code = link;
+  start();
 }
 function forget() {
   card?.stop(); card = null;
-  view = null; code = ""; draft = null; editing = false; opened = false;
+  view = null; code = ""; shared = ""; draft = null; editing = false; opened = false;
   try { sessionStorage.removeItem(KEY); } catch { /* nothing kept */ }
 }
 function notMine() {
@@ -447,7 +608,7 @@ function notMine() {
 // Another household's link opened in the same tab changes only what follows #, which reloads nothing: open theirs.
 addEventListener("hashchange", () => {
   const given = tidyCode(new URLSearchParams(location.hash.slice(1)).get("c") || "");
-  if (!given || given === tidyCode(code)) return;
+  if (!given || given === tidyCode(shared || code)) return;
   forget();
   start();
 });
@@ -472,12 +633,24 @@ function draw() {
   const afterHost = el("div", { class: "wwr-after", hidden: true });
   root.replaceChildren(...[languages(), cardHost, openRow, whose(), afterHost].filter(Boolean));
   card?.stop();
-  const events = view.invitation.events.map((event) => ({ name: event.name, when: eventWhen(event, language), place: event.place }));
+  const events = view.invitation.events.map((event) => ({ name: event.name, when: eventWhen(event, language), place: placeOf(event) }));
   const showAfter = () => { opened = true; openRow.replaceChildren(); after(); };
-  card = drawCard(cardHost, view.invitation.card, { guestName: view.guest.label, language, events, page: true, still: opened, onOpened: showAfter });
+  card = drawCard(cardHost, view.invitation.card, { guestName: view.guest.label, language, events, page: true, still: opened, onOpened: showAfter, website: location.host });
   if (opened) return;
   if (card.opensOnPress) openRow.append(el("button", { type: "button", class: "wwr-button", onclick: (event) => { event.currentTarget.remove(); card.open(); } }, words.open));
   else card.open();
+}
+
+// This device has replied through the shared link before: show that reply, to see or change. One that is gone (taken off
+// the list) leaves the empty form.
+async function showOwnReply() {
+  const link = code, open = view;
+  code = ownCode(link);
+  try { view = await call("load"); shared = link; }
+  catch (failure) {
+    code = link; view = open;
+    if (failure.status === 404) keepOwn(link, "");
+  }
 }
 
 async function start() {
@@ -491,7 +664,9 @@ async function start() {
     if (failure.status === 404) { code = ""; try { sessionStorage.removeItem(KEY); } catch { /* nothing kept */ } return askCode(t().badLink); }
     return notice(failure.status === 429 ? t().busy : t().unavailable);
   }
-  if (WORDS[view.language]) language = view.language;
+  if (view.open && ownCode(code)) await showOwnReply();
+  if (view.open && (view.languages || []).includes((navigator.language || "").slice(0, 2).toLowerCase())) language = navigator.language.slice(0, 2).toLowerCase();
+  else if (WORDS[view.language]) language = view.language;
   if (view.state === "draft") return notice(t().notOpen);
   startDraft();
   paint();
