@@ -1,5 +1,6 @@
 // This module ships with customer Workers. Private data stays behind the platform API.
 import { composeCollectionPage } from './collection-pages-site.js';
+import { passSourceOf } from './lead-source-site.js';
 // 5 (2026-10-22): the website answers booking partners at its own address, /_booking-api/booking/v1 (partnerApiRoute).
 // 6 (2026-10-23): the website serves its own web app at /_app/ when it is on the Web App tier (webAppRoute).
 // 7 (2026-10-23): the web app takes file uploads (a CV) and hands files back (/_app/api/upload, /_app/api/file).
@@ -499,7 +500,7 @@ export async function customerAccountRoute(request, env, { siteId, snapshot, sch
       // The connecting address rides along as advice for the platform's request budgets (it is never a security bound).
       const client = String(request.headers.get('cf-connecting-ip') || '').slice(0, 60);
       const upstream = await fetch(destination, { method: request.method, redirect: 'manual', headers: { 'content-type': 'application/json', accept: 'application/json', origin: url.origin,
-        ...(client ? { 'x-ww-client-ip': client } : {}), ...(request.headers.get('authorization') ? { authorization: request.headers.get('authorization') } : {}) }, ...(body ? { body } : {}), signal: AbortSignal.timeout(20000) });
+        ...(client ? { 'x-ww-client-ip': client } : {}), ...(action === 'bookings' ? passSourceOf(request) : {}), ...(request.headers.get('authorization') ? { authorization: request.headers.get('authorization') } : {}) }, ...(body ? { body } : {}), signal: AbortSignal.timeout(20000) });
       if (upstream.status >= 300 && upstream.status < 400) { await upstream.body?.cancel(); return reply('Your account is temporarily unavailable.', 503); }
       return new Response(upstream.body, { status: upstream.status, headers: { ...privateHeaders, 'content-type': 'application/json; charset=utf-8' } });
     } catch { return reply('Your account is temporarily unavailable.', 503); }

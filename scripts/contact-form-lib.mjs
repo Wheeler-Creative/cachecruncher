@@ -373,6 +373,28 @@ const FORM_CORE_FIELDS = Object.freeze({ name: ["name", "last_name"], email: ["e
 export const FORM_QUESTION_KEY = /^q_[0-9]{1,3}$/;
 export const FORM_ID_PATTERN = /^[a-z0-9-]{1,64}$/;
 
+// A message form's one optional "Sign up for news and updates" tick (docs/email/form-news-tick.md). The page carries only
+// its words, hidden, in an element marked data-ww-form-news; the website's server draws the box (withNewsTick), so it is
+// never ticked in advance, there is never more than one, and a server from before the tick shows and receives nothing.
+export const NEWS_FIELD = "news";
+export const NEWS_LABEL = "News and updates";
+export const NEWS_ASKED = "Yes, asked to hear from you by email";
+export const NEWS_ASKED_NO_EMAIL = "Yes, but gave no email address, so was not added to your list";
+
+export const NEWS_WORDS = Object.freeze({ en: "Sign up for news and updates", tr: "Haberler ve güncellemeler için kaydol",
+  es: "Suscríbete para recibir noticias y novedades" });
+// What a page's form carries for the tick: its words, and nothing a visitor sees or sends until the server draws it.
+export const newsTickMarkup = (words) => `<p data-ww-form-news hidden>${escapeHtmlText(words || NEWS_WORDS.en)}</p>`;
+
+// Takes the tick out of a parsed form body (it is not part of the message, so it can never get one refused) and says
+// whether it was ticked.
+export function takeNewsTick(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body) || !Object.hasOwn(body, NEWS_FIELD)) return false;
+  const value = body[NEWS_FIELD];
+  delete body[NEWS_FIELD];
+  return value === true || (typeof value === "string" && ["yes", "on", "true", "1"].includes(value.trim().toLowerCase()));
+}
+
 // The questions a page declares (its form's data-ww-form-questions), checked as strictly as anything else that decides
 // what reaches an inbox: a page that declares something else is not read, and its form is refused.
 export function readFormQuestions(data) {
@@ -1006,6 +1028,13 @@ export const ACCEPTED_RESPONSE = Object.freeze({
   field: null
 });
 
+// The same for someone who ticked the news box and gave an address. It says only what they did themselves, and is the
+// same whether the message was delivered or discarded and whether or not the address is on the list already.
+export const ACCEPTED_NEWS_RESPONSE = Object.freeze({
+  ...ACCEPTED_RESPONSE,
+  message: `${ACCEPTED_RESPONSE.message} You also asked for news and updates: if you are new to the list, check your email to confirm.`
+});
+
 // Rejections share the shape (same keys, same order) and are computed purely from
 // the submitted payload: they never consult the recipient, the site or the
 // honeypot, so they cannot be used to probe any of them. What they do reveal is
@@ -1094,13 +1123,23 @@ function metadataRows({ fields, receivedAt }) {
   const answers = (fields.answers || []).filter((answer) => !answer.long).map((answer) => [answer.label, answer.value]);
   const address = fields.answers ? [["Street address", fields.address_line_1], ["Street address line 2", fields.address_line_2],
     ["City", fields.address_city], ["State or province", fields.address_region], ["Postal or ZIP code", fields.address_postal]] : [];
-  return [...primary, ...(fields.answers ? address : extra), ...answers, ["Received", receivedAt]].filter(([, value]) => value);
+  const news = fields.news ? [[NEWS_LABEL, fields.email ? NEWS_ASKED : NEWS_ASKED_NO_EMAIL]] : [];
+  return [...primary, ...(fields.answers ? address : extra), ...answers, ...news, ["Received", receivedAt]].filter(([, value]) => value);
 }
 
-export function buildPlainTextEmail({ fields, siteLabel, receivedAt } = {}) {
+// Where the visit started, in the words public/lead-source-site.js sourceLine writes from facts it checked. This library
+// ships apart from that one, so it holds the line to its own shape: one plain line that starts as those lines do. Any
+// other is left out, and the message goes without it.
+const SOURCE_LINE = /^(?:Came (?:from|straight) |First page: \/)[A-Za-z0-9 ._~%/+,@:()-]{1,480}$/;
+const safeSourceLine = (value) => (typeof value === "string" && SOURCE_LINE.test(value) ? value : "");
+
+export function buildPlainTextEmail({ fields, siteLabel, receivedAt, sourceLine = "" } = {}) {
+  const cameFrom = safeSourceLine(sourceLine);
   return [
     `New contact form message from ${sanitizeHeaderValue(siteLabel) || "your website"}.`,
     ...(fields.formTitle ? [`Sent with the form: ${sanitizeHeaderValue(fields.formTitle)}`] : []),
+    // Above every labelled line, where nothing a visitor writes or a form asks ever lands.
+    ...(cameFrom ? [cameFrom] : []),
     "",
     ...metadataRows({ fields, receivedAt }).map(([label, value]) => `${label}: ${sanitizeHeaderValue(value)}`),
     "",
@@ -1114,7 +1153,8 @@ export function buildPlainTextEmail({ fields, siteLabel, receivedAt } = {}) {
   ].join("\n");
 }
 
-export function buildHtmlEmail({ fields, siteLabel, receivedAt } = {}) {
+export function buildHtmlEmail({ fields, siteLabel, receivedAt, sourceLine = "" } = {}) {
+  const cameFrom = safeSourceLine(sourceLine);
   const cells = metadataRows({ fields, receivedAt })
     .map(([label, value]) => `<tr><th align="left">${escapeHtmlText(label)}</th><td>${escapeHtmlText(value)}</td></tr>`)
     .join("");
@@ -1135,6 +1175,7 @@ export function buildHtmlEmail({ fields, siteLabel, receivedAt } = {}) {
     "<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Contact form message</title></head><body>",
     `<p>New contact form message from ${escapeHtmlText(sanitizeHeaderValue(siteLabel) || "your website")}.</p>`,
     form,
+    cameFrom ? `<p>${escapeHtmlText(cameFrom)}</p>` : "",
     `<table border="0" cellpadding="4"><tbody>${cells}</tbody></table>`,
     reply,
     "<hr>",
@@ -1149,7 +1190,7 @@ export function buildHtmlEmail({ fields, siteLabel, receivedAt } = {}) {
 // Reply-To - putting it in From would mean sending mail as a stranger from our
 // own domain, which fails DMARC alignment and turns the endpoint into a spoofing
 // service.
-export function buildEmail({ fields, from, recipient, recipientName, siteLabel, subjectPrefix, receivedAt } = {}) {
+export function buildEmail({ fields, from, recipient, recipientName, siteLabel, subjectPrefix, receivedAt, sourceLine = "" } = {}) {
   const fromAddress = formatAddress({ displayName: from?.name || siteLabel, email: from?.email }, "from");
   const toAddress = formatAddress({ displayName: recipientName, email: recipient }, "recipient");
   // A copied form may not ask for an email address; its message then has no Reply-To rather than none at all.
@@ -1164,8 +1205,8 @@ export function buildEmail({ fields, from, recipient, recipientName, siteLabel, 
     to: toAddress,
     ...(replyTo ? { replyTo } : {}),
     subject,
-    text: buildPlainTextEmail({ fields, siteLabel, receivedAt }),
-    html: buildHtmlEmail({ fields, siteLabel, receivedAt })
+    text: buildPlainTextEmail({ fields, siteLabel, receivedAt, sourceLine }),
+    html: buildHtmlEmail({ fields, siteLabel, receivedAt, sourceLine })
   };
 }
 
@@ -1435,7 +1476,10 @@ export function evaluateSubmission({
   subjectPrefix,
   receivedAt,
   includeEmailDomain = false,
-  questions = null
+  questions = null,
+  sourceLine = "",
+  // The visitor ticked the form's news box (takeNewsTick). The caller adds them to the list from what `news` returns.
+  news = false
 } = {}) {
   const baseKeys = rateLimitKeys({ ip, siteId, salt });
 
@@ -1460,14 +1504,17 @@ export function evaluateSubmission({
   const { honeypotTripped: tripped, byteLength } = validated;
   // Card and bank details are gone before anything is logged, sent or kept; the visitor's answer is the same.
   const { fields, removed: paymentDetailsRemoved } = withoutPaymentDetails(validated.fields);
+  if (news) fields.news = true;
+  const accepted = news && fields.email ? ACCEPTED_NEWS_RESPONSE : ACCEPTED_RESPONSE;
   const keys = rateLimitKeys({ ip, email: fields.email, siteId, salt });
 
   const discard = (reason) => ({
     status: 200,
-    response: ACCEPTED_RESPONSE,
+    response: accepted,
     outcome: "discard",
     discardReason: reason,
     email: null,
+    news: null,
     rateLimit: keys,
     log: { ...redactSubmission({ fields, honeypotTripped: tripped, outcome: "discard", discardReason: reason, byteLength, rateLimit: keys, salt, includeEmailDomain }), paymentDetailsRemoved }
   });
@@ -1476,7 +1523,7 @@ export function evaluateSubmission({
 
   let email = null;
   try {
-    email = buildEmail({ fields, from, recipient, recipientName, siteLabel, subjectPrefix, receivedAt });
+    email = buildEmail({ fields, from, recipient, recipientName, siteLabel, subjectPrefix, receivedAt, sourceLine });
   } catch (error) {
     if (!(error instanceof ContactFormError)) throw error;
     // Our own configuration is broken. The visitor must not learn that, so this
@@ -1486,10 +1533,12 @@ export function evaluateSubmission({
 
   return {
     status: 200,
-    response: ACCEPTED_RESPONSE,
+    response: accepted,
     outcome: "deliver",
     discardReason: null,
     email,
+    // Who to add to the website's subscribers, when they asked and gave an address; null for everyone else.
+    news: news && fields.email ? { email: fields.email, name: [fields.name, fields.last_name].filter(Boolean).join(" ") } : null,
     rateLimit: keys,
     log: { ...redactSubmission({ fields, honeypotTripped: false, outcome: "deliver", discardReason: null, byteLength, rateLimit: keys, salt, includeEmailDomain }), paymentDetailsRemoved }
   };
@@ -1566,5 +1615,48 @@ export function withoutPaymentQuestions(response) {
         section.words = "";
       }
     })
+    .transform(response);
+}
+
+// ---------------------------------------------------------------------------
+// Pages served: the news tick
+// ---------------------------------------------------------------------------
+
+const NEWS_STYLE = "<style>.ww-form-news{display:block;grid-column:1/-1;flex-basis:100%;margin:.75em 0}"
+  + ".ww-form-news label{display:inline-flex;align-items:flex-start;gap:.6em;width:auto;margin:0;cursor:pointer}"
+  + ".ww-form-news input[type=checkbox]{appearance:auto;-webkit-appearance:checkbox;position:static;opacity:1;flex:none;"
+  + "width:1.25em;height:1.25em;min-width:0;min-height:0;margin:.15em 0 0;padding:0}</style>";
+
+// Draws the box beside the words a message form carries (data-ww-form-news), always unticked and at most one a form.
+// `offered` says whether the website takes email signups; it is asked only for a page that has such words, and when it
+// does not, the words are taken out rather than offer a list nobody can join.
+export function withNewsTick(response, offered) {
+  if (typeof HTMLRewriter === "undefined" || !response?.ok || !(response.headers.get("content-type") || "").includes("text/html")) return response;
+  let messageForm = false;
+  let drawn = 0;
+  let styled = false;
+  return new HTMLRewriter()
+    .on("form", {
+      element(form) {
+        messageForm = String(form.getAttribute("action") || "").trim().split(/[?#]/)[0].replace(/\/$/, "") === "/api/contact";
+        drawn = 0;
+      }
+    })
+    .on("[data-ww-form-news]", {
+      async element(element) {
+        if (!messageForm || drawn || !(await offered())) { element.remove(); return; }
+        drawn += 1;
+        // The box is an element of its own around the words, in place of the hidden one the page carries.
+        const look = `${element.getAttribute("class") || ""} ww-form-news`.trim();
+        element.before(`<p class="${escapeHtmlAttribute(look)}" data-ww-form-news>${styled ? "" : NEWS_STYLE}`
+          + `<label><input type="checkbox" name="${NEWS_FIELD}" value="yes"><span>`, { html: true });
+        element.after("</span></label></p>", { html: true });
+        element.removeAndKeepContent();
+        styled = true;
+      }
+    })
+    // Words only: a box or label written there by hand would be a second one, or one ticked in advance.
+    .on("[data-ww-form-news] input", { element(element) { element.remove(); } })
+    .on("[data-ww-form-news] label", { element(element) { element.removeAndKeepContent(); } })
     .transform(response);
 }

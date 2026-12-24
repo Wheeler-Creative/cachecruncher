@@ -300,7 +300,7 @@ const fadeOf = (node) => (fadedText(node) ? { opacity: Number(node.opacity), own
 
 // Light text that is almost the colour of a light background was designed for something this scan cannot
 // see (a hero image or gradient). Darkening it would break the page where it is read, so it is left to the deployed scan.
-function hiddenBackground(fg, bg) {
+export function hiddenBackground(fg, bg) {
   const front = parseColor(fg);
   const back = parseColor(bg);
   return Boolean(front && back && relativeLuminance(front) > 0.5 && contrastRatio(front, back) < 1.5);
@@ -349,8 +349,18 @@ export function agreedRings(rules = []) {
   });
 }
 
+// A fix for words over a picture the check proved on the page's own pixels (scripts/build/picture-text-contrast.mjs): a
+// dark or light backing behind them, or the picture dimmed. src/build/picture-rules.js holds the same forms, and a test
+// holds the two equal (this file is copied into websites and cannot import it).
+export const PICTURE_FIX = /^(?:background-color: rgba\((?:0, 0, 0|255, 255, 255), 0\.\d{1,2}\)|box-shadow: 0 0 12px 8px rgba\((?:0, 0, 0|255, 255, 255), 0\.\d{1,2}\)|box-shadow: inset 0 0 0 100vmax rgba\(0, 0, 0, 0\.\d{1,2}\)|filter: brightness\(0\.\d{1,2}\)) !important$/;
 const allowedRule = (rule) => ALLOWED_DECLARATION.test(String(rule?.declaration || ""))
+  || PICTURE_FIX.test(String(rule?.declaration || ""))
   || isRing(rule);
+// Whether mergeOverrideRules would write this rule for words over a picture: asked by the check before it tries one.
+export function writableRule(rule) {
+  return isSafeOverrideSelector(rule?.selector) && allowedRule(rule) && specificEnough(rule.selector) && !reachesWholeClass(rule.selector);
+}
+
 // A declaration that changes how one place's text looks, and so must name that place (specificEnough, reachesWholeClass).
 const PLACED_DECLARATION = /^(?:(?:background-)?color|opacity):/;
 
@@ -391,7 +401,7 @@ export function isSafeOverrideSelector(selector) {
 // A colour override must name a place, not a kind of element: an id, an attribute, a class with context,
 // or a class generated from one source element's inline style. Editor labels ("Link text 2") and link kinds
 // (rel, target) repeat across unrelated elements, so they single nothing out.
-function specificEnough(selector) {
+export function specificEnough(selector) {
   const placed = String(selector || "").replace(/\[(?:data-ww-(?:label|kind|group)|rel|target|type)=(?:"[^"]*"|'[^']*')\]/g, "");
   return /[#[]/.test(placed) || (!sharedClassSubject(placed) && /\./.test(placed) && /[\s>+~]/.test(placed.trim()));
 }
@@ -491,8 +501,9 @@ function contrastRules(violations) {
       const summary = String(node.failureSummary || "");
       const fg = /foreground color:\s*(#[0-9a-f]{3,6})\b/i.exec(summary)?.[1];
       const bg = /background color:\s*(#[0-9a-f]{3,6})\b/i.exec(summary)?.[1];
-      // A proved solid fill is not a hidden photo: near-white text on it is simply unreadable.
-      if (!fg || !bg || (hiddenBackground(fg, bg) && !node.backgroundRule)) continue;
+      // A proved solid fill is not a hidden photo: near-white text on it is simply unreadable. So is a ground the live
+      // page was seen to draw in that one colour at every width (groundSeen, scripts/build/page-accessibility.mjs).
+      if (!fg || !bg || (hiddenBackground(fg, bg) && !node.backgroundRule && !node.groundSeen)) continue;
       const expected = Number(/Expected contrast ratio of ([\d.]+):1/i.exec(summary)?.[1]) || 4.5;
       // The failing text takes the nearest shade that reads; the background is the site's own and is never written
       // (a card's or a band's fill is shared by everything on it, and is the site's look).
@@ -517,6 +528,14 @@ function contrastRules(violations) {
       // which nothing else carries, takes the colour instead, so white text over a photo elsewhere keeps its colour.
       const own = ownTarget(node.html);
       const onOwn = () => { if (own) rules.push(...lift({ selector: own, exact: own, declaration: `color: ${color} !important` })); };
+      // What the platform draws on a page (the newsletter form's heading, a shop card's name) carries no edit id, so the
+      // measured place takes the colour: a rule for every h2 is never written where no rule of the site colours one, and
+      // these headings were left failing for good (Roosevelt Library, Dec 23 2026).
+      const onPlace = () => {
+        const place = exact.replace(POSITIONAL, "").replace(/\s+/g, " ").trim();
+        if (own) onOwn();
+        else if (specificEnough(place) && !sharedClassSubject(place)) rules.push(...lift({ selector: place, exact, declaration: `color: ${color} !important` }));
+      };
       // A source rule fixes every element it colours in one round. A colour that had to turn (white words made dark)
       // goes on it only when the rule is held to the measured place; otherwise the measured element takes it below.
       if (node.colourRule && !node.colourTarget && (!readable.reversed || namesPlace(node.colourRule))) {
@@ -525,7 +544,7 @@ function contrastRules(violations) {
         rules.push(...lift({ selector: held, exact: held, declaration: `color: ${color}`, sourceRule: true }));
         // A rule for a kind of text is written only where the site's styles colour that kind (mergeOverrideRules); the
         // failing element itself takes the colour too, so it is repaired whichever way that goes.
-        if (!specificEnough(held)) onOwn();
+        if (!specificEnough(held)) onPlace();
         continue;
       }
       // The colour sits on a class that other elements carry. Only the scan's colourTarget proves each carrier in

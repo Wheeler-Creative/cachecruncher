@@ -149,6 +149,7 @@ const STYLE = `<style data-ww-collection>
 .ww-collection h2{margin:2rem 0 .75rem;font-size:clamp(1.3rem,3vw,1.6rem);line-height:1.25}.ww-collection h3{margin:1.5rem 0 .5rem;font-size:1.2rem;line-height:1.3}
 .ww-collection p,.ww-collection ul,.ww-collection ol{margin:0 0 1rem}.ww-collection li{margin:0 0 .35rem}
 .ww-collection a{color:inherit;text-decoration:underline;text-underline-offset:.15em}
+.ww-collection a:focus-visible{outline:3px solid currentColor!important;outline-offset:2px!important}
 .ww-collection img{display:block;max-width:100%;height:auto;border-radius:6px}
 .ww-collection figure{margin:1.5rem 0}.ww-collection figcaption{margin-top:.45rem;font-size:.9em}
 .ww-collection hr{margin:2rem 0;border:0;border-top:1px solid currentColor;opacity:.2}
@@ -260,6 +261,12 @@ export function renderStandalonePage(fragment, { title = "", origin = "", langua
     + `<body style="margin:0;font-family:system-ui,sans-serif;color:#1f2328;background:#fff"><main>${fragment.body}</main></body></html>`;
 }
 
+// A link that goes nowhere and holds nothing a visitor sees: a template's icon link whose icon is hidden on this page
+// (Webflow's href="#" around an img.w-condition-invisible). Drawn, it was a stop with no name on three of IOFMA's
+// instructor pages (Dec 2026). One with words, a label or anything shown stays.
+const DEAD_LINK = /<a\b(?![^>]*\s(?:aria-label|aria-labelledby|title|id)=)(?=[^>]*\shref="#?")[^>]*>(?:\s|<img\b(?=[^>]*\bclass="[^"]*\b(?:w-condition-invisible|w-dyn-bind-empty|w-dyn-hide)\b)[^>]*>)+<\/a>/gi;
+export const withoutDeadLinks = (html) => String(html || "").replace(DEAD_LINK, "");
+
 // A stencil kept from the website's own pages, with its slots filled. Optional parts ({{ww-if:x}}...{{ww-end:x}}) stay
 // only when x has a value, and {{ww-unless:x}} parts only when it has none; a part may carry a number (x~3) so that
 // parts can sit inside one another. Every value is escaped here except the writing and the cards, which are drawn here too.
@@ -330,7 +337,8 @@ export function renderPatternItem(list, pattern, item, { language = "en", mark =
       values[`c:${field.key}:${options.includes(value) ? value : options[0]}`] = "1";
     }
   }
-  return { head: "", body: fillStencil(pattern.main, values) };
+  const body = fillStencil(pattern.main, values);
+  return { head: "", body: mark ? body : withoutDeadLinks(body) };
 }
 
 // The pages a page links to, each in the card kept from the website. refs: [{ url, title, ...the card's own slots }].
@@ -358,7 +366,7 @@ export function renderStencilItem(list, stencil, item, { language = "en" } = {})
   const date = list.dates !== "none" && item.date && !stencil.slots?.date
     ? `<p class="ww-collection-date"><time datetime="${escape(item.date)}">${escape(formatItemDate(item.date, language))}</time></p>` : "";
   values.body = date + blocks.filter((block) => !slotted.has(block.key)).map((block) => blockMarkup(block, content[block.key], { lazy: true })).join("");
-  return { head: "", body: fillStencil(stencil.main, values) };
+  return { head: "", body: withoutDeadLinks(fillStencil(stencil.main, values)) };
 }
 
 // PAGE ADDITIONS: what a website adds to the pages its server draws (a list's pages and its list page, each event's page,

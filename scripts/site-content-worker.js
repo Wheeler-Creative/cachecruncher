@@ -25,7 +25,7 @@
 // what makes it safe to run on every request.
 
 import { CONTENT_RULES_VERSION, I18N_ATTRIBUTES, contentTransforms, creditShown, imageContent, languageContent, parseContent, parseImageIndex, seoVerificationFile } from "./site-content-rules.js";
-import { NEWSLETTER_RENDER_VERSION, newsletterPath, newsletterSiteName, publishedNewsletters, replaceNewsletterPdfs, serveNewsletter } from "./newsletter-site.js";
+import { NEWSLETTER_RENDER_VERSION, newsletterPath, newsletterSiteName, publishedNewsletters, replaceNewsletterPdfs, serveNewsletter, withoutUnpublishedIssues } from "./newsletter-site.js";
 import { COLLECTIONS_RENDER_VERSION, PAGE_ADDITIONS_PATH, addCollectionNav, addSitemapPages, collectionSitemap, fillCollectionPlaces, parseCollectionsIndex, parsePageAdditions, serveCollection } from "./collection-pages-site.js";
 import { DATED_RENDER_VERSION, addModuleNav, eventHighlights, moduleNavLinks, newsletterSnapshot, parseEventsSnapshot, serveDatedPage } from "./dated-page-site.js";
 import { PAGE_CONTENT_HEADER, eventPageContent, eventPageMap, eventPagePaths, eventShareCard, parseEventPages, serveEventPage } from "./event-page-site.js";
@@ -35,6 +35,7 @@ import { FAQ_PAGE_PATH, FAQ_RENDER_VERSION, addFaqs, parseFaqs, serveFaqPage } f
 import { SIGNUPS_RENDER_VERSION, addSignupForm, parseSignups, signupAsset } from "./signups-site.js";
 import { MESSAGES_RENDER_VERSION, addMessagesBox, messagesAsset, parseMessages, serveMessagesApi } from "./messages-site.js";
 import { PDF_PAGES_PREFIX, parsePdfPages, pdfPagePath, replacePdfLinks, servePdfPage } from "./pdf-pages-site.js";
+import { addLeadSource, leadSourceAsset, withCheckedSource } from "./lead-source-site.js";
 import { JOIN_PREFIX, SIGNUP_FORMS_RENDER_VERSION, addSignupForms, parseSignupForms, serveJoinConfirm, serveJoinPage, signupFormsAsset, signupFormsFor } from "./signup-forms-site.js";
 import { CUSTOMER_RUNTIME_VERSION, SCHEDULER_RENDER_VERSION, addCustomerAccountNav, customerAccountRoute, customerAccountSnapshot, partnerApiRoute, webAppRoute, webAppSnapshot, addWebAppEntry } from './site-customer-runtime.js';
 
@@ -281,6 +282,78 @@ export function addFormFrames(response) {
     } })
     .on("body", { element(element) {
       element.onEndTag((end) => { if (found) end.before(`${FORM_FRAMES_STYLE}<script src="${FORM_FRAMES_PATH}?v=${FORM_FRAMES_VERSION}" defer></script>`, { html: true }); });
+    } }).transform(response);
+}
+// LAYOUTS A COPY LEFT WITHOUT THEIR SCRIPT. Two builders place a block's items from a script the copy does not carry, and
+// the items then lie on top of what is around them (found by the accessibility check, 2026-12-23):
+//   - Squarespace's "autocolumns" summary block: the items are absolute with no place, the list has no height, and its
+//     picture lies over the newsletter form below it (Roosevelt Library, on phones). The copy handles "autogrid" only.
+//   - Wix's gallery behind "Load more": the later rows are set to no height, their pictures spill over one another and
+//     over the titles, and the button does nothing, so those videos cannot be reached (Berk Agar, /videos/).
+// Only a block found in that state is touched: items the source's script placed have a place written on them.
+export const COPIED_LAYOUTS_PATH = "/_ww/copied-layouts.js";
+export const COPIED_LAYOUTS_VERSION = 1;
+const UNPLACED = '.summary-block-wrapper[data-design="autocolumns"] .summary-item-list:has(>.summary-item.positioned:not([style*="top"]))';
+export const COPIED_SUMMARY_STYLE = `<style>${UNPLACED}{display:grid!important;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--ww-column,270px)),1fr));`
+  + `gap:var(--ww-gutter,24px);align-items:start;height:auto!important}${UNPLACED}::before,${UNPLACED}::after{display:none!important}`
+  + `${UNPLACED}>.summary-item{position:relative!important;top:auto!important;left:auto!important;width:auto!important;max-width:none!important;margin:0!important;float:none!important}</style>`;
+// A Squarespace picture link drawn by its picture alone: the picture is laid over the link's place, so the link itself has
+// no height, and keyboard focus landed on a line nobody sees (Roosevelt Library's Photo Gallery, Dec 2026).
+export const COPIED_PICTURE_LINK_STYLE = "<style>.js-content-mode-element-wrapper>a.sqs-block-image-link.content-fit:has(>img){display:block;height:100%}</style>";
+// A Webflow list of buttons in one line that cannot wrap: a page drawn from a list has as many as its entry names, and three
+// pushed a teacher's words over their photograph (IOFMA's instructors, Dec 2026). The website's own row gap, if any, wins.
+const BUTTON_ROW = ".w-dyn-items:has(>.w-dyn-item>.w-button:only-child)";
+export const COPIED_BUTTON_ROW_STYLE = `<style>${BUTTON_ROW}{flex-wrap:wrap}:where(${BUTTON_ROW}){row-gap:12px}</style>`;
+export const COPIED_LAYOUTS_SOURCE = `(() => {
+  const setUp = (button) => {
+    let grid = null;
+    for (let holder = button.parentElement; holder && !grid; holder = holder.parentElement) {
+      grid = Array.from(holder.querySelectorAll("*")).find((node) => getComputedStyle(node).gridAutoRows === "0px") || null;
+    }
+    if (!grid) return;
+    const closed = Array.from(grid.children).filter((item) => item.getBoundingClientRect().height < 2);
+    if (!closed.length) return;
+    for (const item of closed) item.style.setProperty("display", "none", "important");
+    // The copy kept the source's "still loading" mark around the whole gallery, which reads it all as switched off.
+    for (let holder = button.parentElement; holder; holder = holder.parentElement) if (holder.getAttribute("aria-disabled") === "true") holder.removeAttribute("aria-disabled");
+    button.addEventListener("click", () => {
+      for (const [name, value] of [["grid-auto-rows", "auto"], ["grid-template-rows", "none"], ["height", "auto"]]) grid.style.setProperty(name, value, "important");
+      for (const item of closed) item.style.removeProperty("display");
+      button.style.setProperty("display", "none", "important");
+    }, { once: true });
+  };
+  document.querySelectorAll('[data-hook="load-more-button"]').forEach(setUp);
+})();
+`;
+export function copiedLayoutAsset(request) {
+  if (!["GET", "HEAD"].includes(request.method) || new URL(request.url).pathname !== COPIED_LAYOUTS_PATH) return null;
+  return new Response(request.method === "HEAD" ? null : COPIED_LAYOUTS_SOURCE, {
+    headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "public, max-age=300, stale-while-revalidate=86400", "x-content-type-options": "nosniff" }
+  });
+}
+export function addCopiedLayouts(response) {
+  if (typeof HTMLRewriter === "undefined" || !resolvable(response)) return response;
+  let summary = false, more = false, pictureLink = false, buttonRow = false;
+  const styled = allowsInlineStyle(response.headers.get("content-security-policy"));
+  const size = (value, least, most) => (Number(value) >= least && Number(value) <= most ? Math.round(Number(value)) : 0);
+  return new HTMLRewriter()
+    .on('.summary-block-wrapper[data-design="autocolumns"]', { element(element) {
+      summary = true;
+      const column = size(element.getAttribute("data-column-width"), 80, 1200);
+      const gutter = size(element.getAttribute("data-gutter"), 0, 200);
+      const own = String(element.getAttribute("style") || "").replace(/;?\s*$/, "");
+      if (styled && column) element.setAttribute("style", `${own ? `${own};` : ""}--ww-column:${column}px;--ww-gutter:${gutter}px`);
+    } })
+    .on('[data-hook="load-more-button"]', { element() { more = true; } })
+    .on("a.sqs-block-image-link.content-fit", { element() { pictureLink = true; } })
+    .on(".w-dyn-item > .w-button", { element() { buttonRow = true; } })
+    .on("body", { element(element) {
+      element.onEndTag((end) => {
+        if (summary && styled) end.before(COPIED_SUMMARY_STYLE, { html: true });
+        if (buttonRow && styled) end.before(COPIED_BUTTON_ROW_STYLE, { html: true });
+        if (pictureLink && styled) end.before(COPIED_PICTURE_LINK_STYLE, { html: true });
+        if (more) end.before(`<script src="${COPIED_LAYOUTS_PATH}?v=${COPIED_LAYOUTS_VERSION}" defer></script>`, { html: true });
+      });
     } }).transform(response);
 }
 // The Book now link takes the class of the menu's own links (never the brand link's, which came first in the header
@@ -736,7 +809,9 @@ export function withSiteContent(handler, options = {}) {
     // Everything else the Worker exports - scheduled, queue, email - is kept
     // as it was. Only fetch is wrapped.
     ...handler,
-    async fetch(request, env, ctx) {
+    async fetch(asked, env, ctx) {
+      // Where the visit started, checked once here, before the website's own server or the platform reads it.
+      const request = withCheckedSource(asked);
       const response = await serve(request, env, ctx);
       const security = siteId ? securitySettings(await readSecurity(env).catch(() => null), siteId) : { csp: "off" };
       const tags = siteId ? await tagsFor(env).catch(() => null) : null;
@@ -781,7 +856,7 @@ export function withSiteContent(handler, options = {}) {
         if (asset) return asset;
       }
       if (siteId) {
-        const asset = signupAsset(request) || formFrameAsset(request);
+        const asset = signupAsset(request) || formFrameAsset(request) || leadSourceAsset(request) || copiedLayoutAsset(request);
         if (asset) return asset;
       }
       // Messages' box: its script, and its two calls carried to the platform.
@@ -898,7 +973,7 @@ export function withSiteContent(handler, options = {}) {
               .filter((page) => page.status !== "unreadable" && !page.unlinked).map((page) => pdfPagePath(page.slug)) : [])
           ];
           const dates = siteId ? await readPageDates(env).catch(() => "") : "";
-          const listed = addSitemapDates(addSitemapPages(collectionSitemap(text, collections, origin), served, origin), dates);
+          const listed = addSitemapDates(addSitemapPages(collectionSitemap(siteId ? withoutUnpublishedIssues(text, issues) : text, collections, origin), served, origin), dates);
           if (/<image:loc>\s*\/(?!\/)/.test(listed) || listed !== text) {
             const headers = new Headers(response.headers);
             headers.delete("content-length");
@@ -924,6 +999,7 @@ export function withSiteContent(handler, options = {}) {
         // The pages' own Book buttons and request forms, as bookings are on or off right now.
         if (siteId && !asWritten) response = applyBookingPlaces(response, scheduler);
         if (!asWritten) response = addFormFrames(response);
+        if (!asWritten) response = addCopiedLayouts(response);
         response = addSchedulerNav(response, scheduler);
         response = addCustomerAccountNav(response, accounts, siteId);
         // The web app on the website's pages: its components, its sign-in button and its lists (webAppPagePlan).
@@ -996,6 +1072,13 @@ export function withSiteContent(handler, options = {}) {
         try {
           response = addTags(response, await tagsFor(env));
         } catch { /* the page without its tags */ }
+      }
+      // What remembers where a visit started (lead-source-site.js), on real page views of a website whose own server takes
+      // it out of its forms (options.leadSource); a server from before it would refuse a form with a field it doesn't know.
+      if (siteId && !asWritten && !preview.highlight && options.leadSource === true) {
+        try {
+          response = addLeadSource(response, { pathname: new URL(request.url).pathname, script: !previewWorkerHost(request) });
+        } catch { /* the page without it: its messages say nothing about where they came from */ }
       }
       // The Message us button, on real page views only, as the tags.
       if (siteId && !asWritten && !preview.highlight && !previewWorkerHost(request)) {

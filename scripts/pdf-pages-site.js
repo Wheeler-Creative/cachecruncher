@@ -54,10 +54,13 @@ const sizeOf = (bytes) => {
   return value >= 1024 * 1024 ? `${(value / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(value / 1024))} KB`;
 };
 
-// The page's own look: the website's fonts and colours, with tables that read on a phone and painted cells that say
-// what they mean. Everything is scoped to .ww-pdf-page.
+// The page's own look: the website's fonts, on a sheet of its own, with tables that read on a phone and painted cells that
+// say what they mean. Everything is scoped to .ww-pdf-page. The sheet and its words have their own colours: drawn in the
+// website's, a document lay over Brooke Arnold's background photograph and its links read 1.1:1 (Dec 23 2026).
 export const PDF_PAGE_STYLE = `<style>
-.ww-pdf-page{max-width:1100px;margin:0 auto;padding:32px 20px 56px;box-sizing:border-box}
+.ww-pdf-page{max-width:1100px;margin:0 auto;padding:32px 20px 56px;box-sizing:border-box;position:relative;background:#fff;color:#1a1a1a}
+.ww-pdf-page :is(h1,h2,h3,h4,h5,h6,p,li,dt,dd,th,td,span,strong,em,figcaption,a){color:inherit}
+.ww-pdf-page a{text-decoration:underline}
 .ww-pdf-page h1{margin:0 0 12px}
 .ww-pdf-download{margin:0 0 24px}
 .ww-pdf-download a{display:inline-block;padding:10px 16px;border:2px solid currentColor;border-radius:6px;font-weight:600;text-decoration:none}

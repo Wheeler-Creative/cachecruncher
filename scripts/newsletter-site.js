@@ -11,6 +11,19 @@ export function publishedNewsletters(text) {
 
 export const newsletterPath = (id) => `/newsletter/${encodeURIComponent(id)}/`;
 
+// The sitemap without the issue addresses serveNewsletter answers 404 at. A website can carry a page file at
+// /newsletter/<id>/ for an issue that is no longer published, and the site's build lists every page file it finds
+// (Baumberger Endowment, December 2026).
+export function withoutUnpublishedIssues(xml, issues) {
+  const published = new Set(issues.map((issue) => issue.id));
+  return String(xml).replace(/\s*<url>[\s\S]*?<\/url>/g, (entry) => {
+    const loc = /<loc>\s*([^<]+?)\s*<\/loc>/.exec(entry)?.[1];
+    let id;
+    try { id = /^\/newsletter\/([^/]+)\/$/.exec(new URL(loc, "https://site.invalid").pathname)?.[1]; } catch { return entry; }
+    return id && !published.has(id) ? "" : entry;
+  });
+}
+
 const escape = (text) => String(text || "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const line = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
 const unescaped = (text) => String(text ?? "").replace(/&(?:#(\d+)|#x([0-9a-f]+)|(amp|lt|gt|quot|apos|nbsp));/gi, (whole, decimal, hex, name) => {
@@ -110,6 +123,16 @@ export function newsletterIssueDescription(issue, siteName = "") {
   return shorten([whose, own].filter(Boolean).join(" "), DESCRIPTION_MAX, { sentences: true });
 }
 
+// The home page's body classes a page drawn inside it keeps. A header over the hero (body.ww-header-overlay, and that
+// look's colours, ww-header-look-N) is the home page's own: a newsletter or a document has no picture under its header,
+// and drawn with it the menu was white words on a white page (IOFMA's school calendar, Dec 23 2026). A store page takes
+// them off the same way (scripts/commerce/shared-commerce-page-template.mjs).
+function drawnBodyClasses(value) {
+  const names = String(value || "").split(/\s+/).filter(Boolean);
+  if (!names.includes("ww-header-overlay")) return names;
+  return names.filter((name) => name !== "ww-header-overlay" && !/^ww-header-look-\d+$/.test(name));
+}
+
 export function composeNewsletterPage(shell, fragment, { title = "Newsletter", summary = "", origin, canonical = "", mainClass = "ww-newsletter-main" }) {
   // A home page without a title or a description tag of its own still gets the page's: added before its head closes.
   let titled = false, described = false;
@@ -130,6 +153,10 @@ export function composeNewsletterPage(shell, fragment, { title = "Newsletter", s
         if (!titled && title) end.before(`<title>${escape(title)}</title>`, { html: true });
         if (!described && summary) end.before(`<meta name="description" content="${escape(summary)}">`, { html: true });
       });
+    } })
+    .on("body", { element(element) {
+      const classes = drawnBodyClasses(element.getAttribute("class"));
+      if (classes.join(" ") !== String(element.getAttribute("class") || "").trim()) element.setAttribute("class", classes.join(" "));
     } })
     .on("main", { element(element) {
       element.setAttribute("class", mainClass);

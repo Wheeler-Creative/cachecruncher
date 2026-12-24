@@ -134,8 +134,28 @@ const RECAPTCHA_LOADER = String.raw`(function () {
     return 0.2126 * part(colour[0]) + 0.7152 * part(colour[1]) + 0.0722 * part(colour[2]);
   }
   function contrast(a, b) { var x = light(a), y = light(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
+  // A copied page can paint a section's ground on a layer laid under its words, not on a box around them (brooke-arnold's
+  // contact form, Dec 23 2026: near-white words on a light grey layer). The nearest layer covering the notice is its
+  // ground: its colour, false when it is a picture, nothing when there is none.
+  function layerIn(parent, branch, node) {
+    var place = node.getBoundingClientRect(), found;
+    [].slice.call(parent.children).forEach(function (child) {
+      if (child === branch) return;
+      [child].concat([].slice.call(child.querySelectorAll("*"), 0, 40)).forEach(function (el) {
+        var rect = el.getBoundingClientRect(), style = getComputedStyle(el), colour = channels(style.backgroundColor);
+        if (rect.left > place.left + 1 || rect.right < place.right - 1 || rect.top > place.top + 1 || rect.bottom < place.bottom - 1) return;
+        if (style.visibility === "hidden" || Number(style.opacity) < 0.01) return;
+        if (/^(IMG|VIDEO|CANVAS)$/.test(el.tagName) || (style.backgroundImage && style.backgroundImage !== "none")) found = false;
+        else if (colour && colour[3] >= 0.99) found = colour;
+        else if (colour && colour[3] > 0.01) found = false;
+      });
+    });
+    return found;
+  }
   function backdrop(node) {
-    for (var el = node; el && el.nodeType === 1; el = el.parentElement) {
+    for (var el = node, from = null; el && el.nodeType === 1; from = el, el = el.parentElement) {
+      var layer = from && el !== document.documentElement ? layerIn(el, from, node) : undefined;
+      if (layer !== undefined) return layer || null;
       var style = getComputedStyle(el);
       if (style.backgroundImage && style.backgroundImage !== "none") return null;
       var colour = channels(style.backgroundColor);
@@ -220,7 +240,8 @@ export function formCheckLoader(settings) {
   if (!settings || settings.incomplete) return "";
   if (settings.provider === "turnstile") return '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>';
   return '<style>.grecaptcha-badge{visibility:hidden}.ww-form-check-notice{font-size:max(12px,.8em);line-height:1.4;margin:.5em 0 0}'
-    + '.ww-form-check-notice a{color:inherit;text-decoration:underline}.ww-form-check-box{margin:.5em 0}</style>'
+    + '.ww-form-check-notice a{color:inherit;text-decoration:underline}.ww-form-check-box{margin:.5em 0}'
+    + '.ww-form-check-notice a:focus-visible{outline:2px solid currentColor!important;outline-offset:2px!important}</style>'
     + `<script data-ww-form-check-config="${attr(JSON.stringify({ key: settings.siteKey, kind: settings.kind }))}">${RECAPTCHA_LOADER}</script>`;
 }
 

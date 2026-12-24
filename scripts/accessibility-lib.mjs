@@ -293,9 +293,16 @@ export async function scanPage(page, { tags = WCAG_21_AA_TAGS, scriptPath, defer
       // A transparent header over a photo cannot be judged against the page colour, and axe only marks such
       // text "needs review". The header's runtime measured the photo, so that measurement decides: enough
       // contrast settles the text, too little is reported, and an unreadable photo is left to the deployed scan.
+      // The runtime reads the photo alone. A header that paints its own shade, or a photo drawn darker (the repair for
+      // words over a picture does both), is not what it rated: its number is set aside and the words are judged from
+      // what is drawn (the picture measure, scripts/build/picture-text-contrast.mjs).
       const header = (() => {
         try {
-          return document.querySelector(".site-header[data-ww-header-tone]");
+          const rated = document.querySelector(".site-header[data-ww-header-tone]");
+          if (!rated) return null;
+          const alpha = /^rgba\([^)]*,\s*([\d.]+)\)$/.exec(getComputedStyle(rated).backgroundColor)?.[1];
+          const picture = document.querySelector("[data-ww-header-backdrop] img");
+          return Number(alpha) >= 0.2 || (picture && getComputedStyle(picture).filter !== "none") ? null : rated;
         } catch {
           return null;
         }

@@ -17,6 +17,7 @@
 // visitor's device (/_ww/messages/sw.js). 5: automatic replies. 6: what was typed while a message was going stays, and
 // a translated answer says so.
 import { SITE_HIDE_SOURCE } from "./site-hide.js";
+import { passSourceOf } from "./lead-source-site.js";
 export const MESSAGES_RENDER_VERSION = 6;
 export const MESSAGES_SCRIPT_PATH = "/_ww/messages.js";
 export const MESSAGES_API_PREFIX = "/_ww/messages/";
@@ -86,7 +87,7 @@ export async function serveMessagesApi(request, { siteId, platformOrigin, settin
     if (!/^application\/json\b/i.test(request.headers.get("content-type") || "")) return answer({ error: "Send JSON data." }, 415);
     const body = await request.text();
     if (body.length > MAX_BODY) return answer({ error: "Your message is too long." }, 413);
-    init = { method: "POST", headers: { ...headers, "content-type": "application/json" }, body };
+    init = { method: "POST", headers: { ...headers, "content-type": "application/json", ...(which === "send" ? passSourceOf(request) : {}) }, body };
   } else {
     return answer({ error: "There is nothing at this address." }, 404);
   }

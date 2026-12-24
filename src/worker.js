@@ -1,5 +1,6 @@
-import { evaluateSubmission, FORM_ID_PATTERN, MAX_PAYLOAD_BYTES, readFormQuestions, withoutPaymentQuestions } from "../scripts/contact-form-lib.mjs";
+import { evaluateSubmission, FORM_ID_PATTERN, MAX_PAYLOAD_BYTES, readFormQuestions, takeNewsTick, withNewsTick, withoutPaymentQuestions } from "../scripts/contact-form-lib.mjs";
 import { withSiteContent } from "../scripts/site-content-worker.js";
+import { passSource, passSourceOf, sourceLine, takeSource } from "../scripts/lead-source-site.js";
 import { formCheckCapabilities, formCheckFields, formCheckLoader, formCheckSettings, takeFormCheckToken, verifyFormCheck, withManagedFormCheck } from "../scripts/form-check-rewriter.js";
 import { siteRoutes } from "./site-routes.js";
 import { SITE_API_PREFIX, siteApiEgress, siteApiResponse } from "../scripts/site-api-runtime.js";
@@ -32,6 +33,9 @@ const STORE_SHOP_THEME = null;
 const PENDING_COLLECTION_SOURCES = {};
 const SUBSCRIBERS_CONFIGURED = false;
 const SHOP_PAGE_DESIGNED = false;
+// The platform's browser script, which runs the store's pages (scripts/upgrade-site-runtime.mjs ships it under another
+// name beside a website's own app.js).
+const PLATFORM_SCRIPT = "/app.js";
 const SUBSCRIBER_CAPTURE_TOKEN = "";
 const SUBSCRIBER_PLATFORM_ORIGIN = "https://jaybirddigital.com";
 const COMMERCE_PLATFORM_ORIGIN = "https://jaybirddigital.com";
@@ -410,12 +414,16 @@ function storeNavigationSettings(snapshot) {
   const saved = snapshot?.storeNavigation || {};
   let today = new Date().toISOString().slice(0, 10);
   try { today = new Intl.DateTimeFormat("en-CA", { timeZone: snapshot?.collectionTimeZone || "UTC", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()); } catch {}
-  const groups = (Array.isArray(saved.groups) ? saved.groups : []).map((group) => ({
+  const local = (href) => String(href || "").startsWith("/") && !String(href).startsWith("//");
+  const lists = (from) => (Array.isArray(from) ? from : []).map((group) => ({
     title: String(group.title || ""),
-    items: (Array.isArray(group.items) ? group.items : []).filter((item) => String(item.href || "").startsWith("/")
-      && !String(item.href).startsWith("//") && (!item.until || String(item.until) >= today))
+    items: (Array.isArray(group.items) ? group.items : []).filter((item) => local(item.href) && (!item.until || String(item.until) >= today))
   })).filter((group) => group.items.length);
+  const groups = lists(saved.groups);
   return {
+    // The owner's own store buttons (storeNavigation.buttons): a name, the filtered store page it opens and its own lists.
+    buttons: (Array.isArray(saved.buttons) ? saved.buttons : []).filter((button) => button?.label && local(button.href))
+      .map((button) => ({ label: String(button.label), href: String(button.href), groups: lists(button.groups) })),
     showStore: saved.showStore !== false, label: String(saved.label || snapshot?.built?.name || "Store"), allLabel: String(saved.allLabel || "All products"),
     // A gallery or catalog sells nothing, so it has no cart (storeMode in shop-policy.js).
     selling: storeMode(snapshot?.storeDisplay) === "shop",
@@ -442,15 +450,22 @@ function storeLinkMarkup(settings, classes) {
   return '<a class="' + classes + '" href="/shop/">' + escapeStoreHtml(settings.label) + '</a>' + storeSubmenuMarkup(settings);
 }
 
+function storeListsMarkup(groups) {
+  return groups.map((group) => '<li class="ww-store-submenu-group">'
+    + (group.title ? '<span class="ww-store-submenu-title">' + escapeStoreHtml(group.title) + '</span>' : "")
+    + '<ul>' + group.items.map((item) => '<li><a href="' + escapeStoreHtml(item.href) + '">' + escapeStoreHtml(item.label) + '</a></li>').join("") + '</ul></li>').join("");
+}
+
+function storeToggleMarkup(label) {
+  return '<button type="button" class="ww-store-toggle" aria-expanded="false" aria-label="' + escapeStoreHtml("More in " + label) + '"><span aria-hidden="true"></span></button>';
+}
+
 // attached: under a page of the website's own menu, which is itself the way into the store, so no all-products link.
 function storeSubmenuMarkup(settings, attached) {
   if (!settings.groups.length && !settings.orderHistory) return "";
-  const lists = settings.groups.map((group) => '<li class="ww-store-submenu-group">'
-    + (group.title ? '<span class="ww-store-submenu-title">' + escapeStoreHtml(group.title) + '</span>' : "")
-    + '<ul>' + group.items.map((item) => '<li><a href="' + escapeStoreHtml(item.href) + '">' + escapeStoreHtml(item.label) + '</a></li>').join("") + '</ul></li>').join("");
+  const lists = storeListsMarkup(settings.groups);
   const history = settings.orderHistory ? '<li><a class="ww-store-submenu-orders" href="/orders/" data-ww-order-history-link>Order history</a></li>' : "";
-  return '<button type="button" class="ww-store-toggle" aria-expanded="false" aria-label="' + escapeStoreHtml("More in " + settings.label) + '"><span aria-hidden="true"></span></button>'
-    + '<ul class="ww-store-submenu">' + (attached ? "" : '<li><a class="ww-store-submenu-all" href="/shop/">' + escapeStoreHtml(settings.allLabel) + '</a></li>') + lists + history + '</ul>';
+  return storeToggleMarkup(settings.label) + '<ul class="ww-store-submenu">' + (attached ? "" : '<li><a class="ww-store-submenu-all" href="/shop/">' + escapeStoreHtml(settings.allLabel) + '</a></li>') + lists + history + '</ul>';
 }
 
 // Store and Cart as items of the site's own menu: wrapped like its other items and carrying their link class.
@@ -471,6 +486,14 @@ function commerceNavigationMarkup({ itemClass = "", linkClass = "", wrap = false
 function navigationClass(value) {
   return String(value || "").split(" ").filter((token) => /^[A-Za-z0-9_-]+$/.test(token)
     && !["active", "current", "is-active", "is-current", "selected"].includes(token)).join(" ");
+}
+
+// A link to one view of the store's list: a sale, a category, a product detail, a date, a search.
+function storeListView(href) {
+  const path = href.split("?")[0].split("#")[0];
+  return (path === "/shop" || path === "/shop/")
+    && [...new URLSearchParams(href.split("#")[0].split("?").slice(1).join("?").replace(/&amp;/g, "&"))].some(([key, value]) =>
+      value && value !== "*" && (["category", "cutoffDate", "window", "q", "sale", "list"].includes(key) || key.startsWith("attr.")));
 }
 
 async function legacyaddCommerceNavigation(response, env) {
@@ -499,7 +522,7 @@ async function legacyaddCommerceNavigation(response, env) {
     store: !storeLinked, cart: !cartLinked, settings: !storeLinked && settings.showStore ? withHistory() : settings });
   const MENU = "header nav ul, header ul.nav-list, header ul#primary-nav";
   // Store styles load first, so the site's own stylesheet can restyle the store.
-  return new HTMLRewriter().on("head", { element(element) { element.prepend('<link rel="stylesheet" href="/shop.css">', { html: true }); } }).on("main, article", {
+  return addStoreButtons(new HTMLRewriter().on("head", { element(element) { element.prepend('<link rel="stylesheet" href="/shop.css">', { html: true }); } }).on("main, article", {
     element() { contentStarted = true; }
   }).on("header", {
     element(element) {
@@ -525,9 +548,7 @@ async function legacyaddCommerceNavigation(response, env) {
       const store = path === "/shop" || path.startsWith("/shop/"), cart = path === "/cart" || path.startsWith("/cart/");
       // A link to one view of the store's list (a sale, a category, a detail) is not the way into the store, so the
       // header still gets its Store button (the same list as isShopView in scripts/commerce/shop-connections.mjs).
-      const view = (path === "/shop" || path === "/shop/")
-        && [...new URLSearchParams(href.split("#")[0].split("?").slice(1).join("?").replace(/&amp;/g, "&"))].some(([key, value]) =>
-          value && value !== "*" && (["category", "cutoffDate", "window", "q", "sale", "list"].includes(key) || key.startsWith("attr.")));
+      const view = storeListView(href);
       if (store && !view) storeLinked = true;
       if (cart) cartLinked = true;
       // The store's script opens the cart beside the page from a link marked for it, and adding a product opens it too.
@@ -595,7 +616,80 @@ async function legacyaddCommerceNavigation(response, env) {
         if (!storeLinked || !cartLinked) endTag.before(missing(false), { html: true });
       });
     }
-  }).transform(response);
+  }).transform(response), settings);
+}
+
+// The owner's own store buttons, as items of the header's menu just before the Store item (before the cart when there is no
+// Store, else last), in every copy of the menu that has one. Where they go is only known once the whole menu has been
+// read, so the page is read first and written second; a website with no such buttons never pays for it.
+async function addStoreButtons(response, settings) {
+  const buttons = settings.buttons;
+  if (!buttons.length || !response.ok || !String(response.headers.get("content-type") || "").includes("text/html")
+    || typeof HTMLRewriter === "undefined") return response;
+  const html = await response.text();
+  const LISTS = "header nav ul, header ul.nav-list, header ul#primary-nav", ITEMS = "header nav li, header ul.nav-list li, header ul#primary-nav li";
+  // A Store item the owner switched off leaves its place behind (data-ww-store-hidden), which still says where the store goes.
+  const LINKS = "header nav a[href], header ul.nav-list a[href], header ul#primary-nav a[href], header [data-ww-store-hidden]";
+  // The site header only, as addCommerceNavigation: the first header, and none inside the page's content.
+  const walk = (visit) => {
+    let state = "pending", depth = 0, item = -1, list = -1;
+    return new HTMLRewriter().on("main, article", { element() { if (state === "pending") state = "closed"; } }).on("header", {
+      element(element) {
+        if (state !== "pending") return;
+        state = "open";
+        element.onEndTag((endTag) => { state = "closed"; visit.header?.(endTag); });
+      }
+    }).on(LISTS, {
+      element(element) {
+        if (state !== "open" || depth) return;
+        list += 1;
+        const index = list;
+        element.onEndTag((endTag) => visit.list?.(endTag, index));
+      }
+    }).on(ITEMS, {
+      element(element) {
+        if (state !== "open") return;
+        depth += 1;
+        element.onEndTag(() => { depth -= 1; });
+        if (depth === 1) { item += 1; visit.item?.(element, item); }
+      }
+    }).on(LINKS, { element(element) { if (state === "open" && depth) visit.link?.(element, item, depth, list); } });
+  };
+  // One place in each copy of the menu: the first item of each kind, by the copy it is in.
+  const storeItems = new Map(), hiddenItems = new Map(), cartItems = new Map();
+  const first = (places, list, item) => { if (!places.has(list)) places.set(list, item); };
+  const itemClasses = new Map(), linkClasses = new Map();
+  const tally = (counts, value) => counts.set(value, (counts.get(value) || 0) + 1);
+  const common = (counts) => [...counts].sort((left, right) => right[1] - left[1])[0]?.[0] || "";
+  let lists = 0;
+  await walk({
+    list: () => { lists += 1; },
+    item: (element) => {
+      const classes = navigationClass(element.getAttribute("class")).split(" ").filter((token) => token && token !== "ww-store-menu").join(" ");
+      if (!element.hasAttribute("data-ww-store-nav")) tally(itemClasses, classes);
+    },
+    link: (element, item, depth, list) => {
+      if (element.hasAttribute("data-ww-store-hidden")) { first(hiddenItems, list, item); return; }
+      const href = String(element.getAttribute("href") || ""), path = href.split("?")[0].split("#")[0], classes = navigationClass(element.getAttribute("class"));
+      const platform = (" " + classes + " ").includes(" ww-commerce-nav-link ");
+      if (((path === "/shop" || path === "/shop/") && !storeListView(href)) || (settings.showStore && settings.menuAt && (path.endsWith("/") ? path : path + "/") === settings.menuAt)) first(storeItems, list, item);
+      if (path === "/cart" || path === "/cart/") first(cartItems, list, item);
+      if (depth === 1 && !platform) tally(linkClasses, classes);
+    }
+  }).transform(new Response(html, { headers: { "content-type": "text/html" } })).arrayBuffer();
+  const before = new Set(([storeItems, hiddenItems, cartItems].find((found) => found.size) || cartItems).values());
+  const link = (button) => '<a class="' + [common(linkClasses), "ww-store-button"].filter(Boolean).join(" ") + '" href="' + escapeStoreHtml(button.href) + '">' + escapeStoreHtml(button.label) + '</a>';
+  const items = buttons.map((button) => {
+    const classes = [common(itemClasses), button.groups.length ? "ww-store-menu" : ""].filter(Boolean).join(" ");
+    return '<li' + (classes ? ' class="' + classes + '"' : "") + ' data-ww-store-button>' + link(button)
+      + (button.groups.length ? storeToggleMarkup(button.label) + '<ul class="ww-store-submenu">' + storeListsMarkup(button.groups) + '</ul>' : "") + '</li>';
+  }).join("");
+  return walk({
+    item: (element, item) => { if (before.has(item)) element.before(items, { html: true }); },
+    list: (endTag, index) => { if (!before.size && index === 0) endTag.before(items, { html: true }); },
+    // A header with no list for its menu takes them as plain links.
+    header: (endTag) => { if (!before.size && !lists) endTag.before('<nav aria-label="Shop" class="ww-commerce-navigation">' + buttons.map(link).join("") + '</nav>', { html: true }); }
+  }).transform(new Response(html, response));
 }
 
 async function legacycommerceRoutes(env) {
@@ -1325,6 +1419,8 @@ async function commercePage(title, main, env, url, description = "", pageTitle =
         return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "Link": "<" + url.origin + url.pathname + ">; rel=canonical" } });
       }
       // Store pages are run by the shared behaviour runtime, whether or not the site's other pages load it.
+      // A website whose own script has the name /app.js is given the platform's under another (PLATFORM_SCRIPT).
+      const platformScript = typeof PLATFORM_SCRIPT === "string" ? PLATFORM_SCRIPT : "/app.js";
       let sharedRuntime = false;
       const composed = new HTMLRewriter()
         // The shell is the home page's, and this is not the home page.
@@ -1333,13 +1429,13 @@ async function commercePage(title, main, env, url, description = "", pageTitle =
         .on('link[rel="canonical"]', { element(element) { element.setAttribute("href", url.origin + url.pathname); } })
         .on('meta[name="description"]', { element(element) { element.setAttribute("content", String(description || title).slice(0, 300)); } })
         .on("main", { element(element) { element.setAttribute("class", (element.getAttribute("class") || "") + (options.themed ? " ww-commerce-themed" : " ww-commerce-main")); element.setInnerContent(main, { html: true }); } })
-        .on('script[src="/app.js"]', { element() { sharedRuntime = true; } })
+        .on('script[src="' + platformScript + '"]', { element() { sharedRuntime = true; } })
         .on("body", { element(element) {
           const pageClasses = (options.bodyClasses || []).filter((name) => /^template-[\w-]+$/.test(name));
           const homeClasses = storePageBodyClasses(element.getAttribute("class"));
           const classes = pageClasses.length ? homeClasses.filter((name) => !/^template-/.test(name)).concat(pageClasses) : homeClasses;
           if (classes.join(" ") !== String(element.getAttribute("class") || "").trim()) element.setAttribute("class", classes.join(" "));
-          element.onEndTag((end) => { if (!sharedRuntime) end.before('<script src="/app.js" defer></script>', { html: true }); });
+          element.onEndTag((end) => { if (!sharedRuntime) end.before('<script src="' + platformScript + '" defer></script>', { html: true }); });
         } })
         .transform(homepage);
       return finishCommercePage(composed, env, url);
@@ -1799,12 +1895,71 @@ async function notFoundPage(env, url, missing) {
   return page.ok ? new Response(page.body, { status: 404, headers: page.headers }) : missing;
 }
 
+// The website's pages, as its list of pages names them (public/site-manifest.json). Its files only change with a new
+// version of this server, so they are read once.
+// Kept only once read: a failed read is tried again by the next visitor, never kept as a website with no pages.
+let sitePagePaths = null;
+function listedPagePaths(env, url) {
+  if (!sitePagePaths) {
+    const reading = (env?.ASSETS ? env.ASSETS.fetch(new Request(new URL("/site-manifest.json", url.origin))) : Promise.reject(new Error("no assets")))
+      .then((response) => {
+        if (!response || !response.ok) throw new Error("no page list");
+        return response.json();
+      })
+      .then((manifest) => {
+        if (!Array.isArray(manifest?.routes)) throw new Error("no page list");
+        return manifest.routes.map((route) => String(route?.path || "")).filter((path) => path.startsWith("/"));
+      });
+    sitePagePaths = reading;
+    reading.catch(() => { if (sitePagePaths === reading) sitePagePaths = null; });
+  }
+  return sitePagePaths.catch(() => []);
+}
+
+// A redirect keeps what followed the address, ahead of the part of the page it jumps to: /about/?ref=mail goes to
+// /?ref=mail#home-about, where the browser finds the section, never /#home-about?ref=mail, where it does not.
+function withAskedQuery(target, search) {
+  return String(target).replace(/(#.*)?$/, (part) => search + (part || ""));
+}
+
+// Where an address with nothing here has gone. First the website's own list of old addresses (REDIRECTS), which the
+// store's collections and products answer ahead of: an address they find nothing at still goes where the list says.
+// Then a page of the same name in one other folder. A copy files each page where its kind belongs, and Shopify keeps a
+// shop's collection and its page of the same name side by side: Banner's Cave's menu and old links name
+// /collections/back-issue-bin, and its page is /pages/back-issue-bin/ on the copy (Dec 2026). Only when exactly one
+// page has that name at that depth, so a guess between two pages is never made.
+// It answers where, and whether that was guessed: a guess is sent for good to search engines, but a browser keeps it
+// for an hour only, so a page or collection the owner adds at the old address later is seen.
+async function movedPageAddress(env, url) {
+  const asked = url.pathname;
+  const listed = REDIRECTS[asked] || REDIRECTS[asked + "/"] || REDIRECTS[asked.replace(/\/$/, "")];
+  if (listed && listed !== asked) return { to: listed, guessed: false };
+  const parts = asked.split("/").filter(Boolean);
+  if (parts.length < 2) return "";
+  const name = parts[parts.length - 1].toLowerCase();
+  const same = (await listedPagePaths(env, url)).filter((path) => {
+    const its = path.split("/").filter(Boolean);
+    return its.length === parts.length && its[its.length - 1].toLowerCase() === name;
+  });
+  return same.length === 1 && same[0].replace(/\/$/, "") !== asked.replace(/\/$/, "") ? { to: same[0], guessed: true } : null;
+}
+
 // Who gets that page in place of a plain 404: a visitor asking for a page's address, whichever part of this server
-// found nothing there (the website's files, the store's collections, its products). A file's address, a link check's
-// HEAD and a 404 that is already a page keep the answer they have.
+// found nothing there (the website's files, the store's collections, its products). An address whose page is now at
+// another one is sent there for good, a link check's HEAD too. A file's address, a link check's HEAD and a 404 that is
+// already a page keep the answer they have.
 async function missingPage(request, env, url, missing) {
+  const pageAddress = !/\.[a-z0-9]+$/i.test(url.pathname);
+  if (pageAddress && (request.method === "GET" || request.method === "HEAD")) {
+    const moved = await movedPageAddress(env, url).catch(() => null);
+    if (moved) {
+      const location = new URL(withAskedQuery(moved.to, url.search), url.origin).toString();
+      return moved.guessed ? new Response(null, { status: 301, headers: { location, "cache-control": "public, max-age=3600" } })
+        : Response.redirect(location, 301);
+    }
+  }
   const drawn = String(missing.headers.get("content-type") || "").includes("text/html");
-  return request.method === "GET" && !drawn && !/\.[a-z0-9]+$/i.test(url.pathname) ? notFoundPage(env, url, missing) : missing;
+  return request.method === "GET" && !drawn && pageAddress ? notFoundPage(env, url, missing) : missing;
 }
 
 // A product with no picture yet: the same "No image" panel the store's own script draws.
@@ -1934,7 +2089,7 @@ async function handleStoreCheckout(request, env, url) {
   if (formCheck) return Response.json({ error: formCheck.message }, { status: formCheck.status });
   const response = await fetch(COMMERCE_PLATFORM_ORIGIN + "/api/site-checkout", {
     method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0",
+    headers: { "content-type": "application/json", accept: "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0", ...passSourceOf(request),
       ...(request.headers.get("authorization") ? { authorization: request.headers.get("authorization") } : {}) },
     body: JSON.stringify({
       siteId: CONTACT_SITE_ID,
@@ -1993,7 +2148,7 @@ async function handleStoreOrderPaid(request, env) {
   if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
   const parsed = await contactBody(request);
   const sessionId = String(parsed.body && parsed.body.sessionId || "");
-  if (parsed.rawBytes > 1024 || !/^cs_(?:test|live)_[A-Za-z0-9]{8,200}$/.test(sessionId)) return Response.json({ paid: false }, { status: 400 });
+  if (parsed.rawBytes > 1024 || !/^(?:cs_(?:test|live)_[A-Za-z0-9]{8,200}|sq_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(sessionId)) return Response.json({ paid: false }, { status: 400 });
   if (!env.CONTACT_ACTOR_RATE || !env.CONTACT_SITE_RATE) return Response.json({ paid: false }, { status: 503 });
   const limits = await Promise.all([
     env.CONTACT_ACTOR_RATE.limit({ key: "order-paid-ip:" + (request.headers.get("cf-connecting-ip") || "unknown") }),
@@ -2120,11 +2275,38 @@ function consentSource(request) {
   } catch { return "managed signup form"; }
 }
 
+// What proves to the platform that a signup came from this website; empty when the website takes none.
+function signupToken(env) {
+  return SUBSCRIBERS_CONFIGURED || env.SUBSCRIBER_CAPTURE_TOKEN ? String(env.SUBSCRIBER_CAPTURE_TOKEN || SUBSCRIBER_CAPTURE_TOKEN).trim() : "";
+}
+
+// The one way this website adds someone to its list: its signup form, and the news tick on a message form. The platform
+// keeps the consent record, sends the confirmation, and leaves an address already on the list as it is.
+function captureSubscriber(request, env, { email, consent, name, source }) {
+  return fetch(SUBSCRIBER_PLATFORM_ORIGIN + "/api/subscribers/capture", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0", ...passSource(source) },
+    body: JSON.stringify({
+      siteId: CONTACT_SITE_ID, captureToken: signupToken(env), email, consent,
+      // The name a sign-up asked for beside the address (a copied newsletter bar's "First name"), kept with it.
+      ...(String(name || "").trim() ? { name: String(name).trim().slice(0, 200) } : {}),
+      consentSource: consentSource(request)
+    })
+  });
+}
+
+// Whether a message form's news tick is offered: while the website takes email signups. Its published setting decides,
+// so a preview, which holds no signup secret, shows what the live website will; without one, the secret does.
+async function newsTickOffered(env) {
+  const signups = await siteSignupsSettings(env);
+  return signups ? signups.enabled === true : Boolean(signupToken(env));
+}
+
 async function handleSubscriberCapture(request, env) {
-  const captureToken = String(env.SUBSCRIBER_CAPTURE_TOKEN || SUBSCRIBER_CAPTURE_TOKEN).trim();
-  if ((!SUBSCRIBERS_CONFIGURED && !env.SUBSCRIBER_CAPTURE_TOKEN) || !captureToken || !env.CONTACT_ACTOR_RATE || !env.CONTACT_SITE_RATE) return new Response("Not found", { status: 404 });
+  if (!signupToken(env) || !env.CONTACT_ACTOR_RATE || !env.CONTACT_SITE_RATE) return new Response("Not found", { status: 404 });
   if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
   const parsed = await contactBody(request);
+  const source = takeSource(parsed.body, request);
   if (String(parsed.body?.website || "").trim()) return Response.json({ ok: true, message: "If the address can subscribe, you will receive a confirmation email." }, { status: 202 });
   const email = String(parsed.body?.email || "").trim().toLowerCase();
   const consent = ["true", "1", "yes", "on"].includes(String(parsed.body?.consent || "").toLowerCase());
@@ -2135,16 +2317,7 @@ async function handleSubscriberCapture(request, env) {
   if (limits.some((limit) => !limit.success)) return Response.json({ error: "Please wait a moment and try again." }, { status: 429 });
   const formCheck = await managedFormCheck(parsed.body, env, request, "subscribe");
   if (formCheck) return Response.json({ error: formCheck.message }, { status: formCheck.status });
-  const response = await fetch(SUBSCRIBER_PLATFORM_ORIGIN + "/api/subscribers/capture", {
-    method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0" },
-    body: JSON.stringify({
-      siteId: CONTACT_SITE_ID, captureToken, email, consent,
-      // The name a sign-up asked for beside the address (a copied newsletter bar's "First name"), kept with it.
-      ...(String(parsed.body?.name || "").trim() ? { name: String(parsed.body.name).trim().slice(0, 200) } : {}),
-      consentSource: consentSource(request)
-    })
-  });
+  const response = await captureSubscriber(request, env, { email, consent, name: parsed.body?.name, source });
   return new Response(response.body, { status: response.status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 }
 
@@ -2156,6 +2329,7 @@ async function handleSignupJoin(request, env) {
   if ((!SUBSCRIBERS_CONFIGURED && !env.SUBSCRIBER_CAPTURE_TOKEN) || !captureToken || !env.CONTACT_ACTOR_RATE || !env.CONTACT_SITE_RATE) return new Response("Not found", { status: 404 });
   if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
   const parsed = await contactBody(request);
+  const source = takeSource(parsed.body, request);
   if (String(parsed.body?.website || "").trim()) return Response.json({ ok: true, message: "Check your email to confirm your address." }, { status: 202 });
   const limits = await Promise.all([
     env.CONTACT_ACTOR_RATE.limit({ key: "join-ip:" + (request.headers.get("cf-connecting-ip") || "unknown") }),
@@ -2167,7 +2341,7 @@ async function handleSignupJoin(request, env) {
   const text = (value, most) => String(value || "").trim().slice(0, most);
   const response = await fetch(SUBSCRIBER_PLATFORM_ORIGIN + "/api/signups/capture", {
     method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0" },
+    headers: { "content-type": "application/json", accept: "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0", ...passSource(source) },
     body: JSON.stringify({
       siteId: CONTACT_SITE_ID, captureToken, formId: text(parsed.body?.formId, 64).toLowerCase(),
       email: text(parsed.body?.email, 320).toLowerCase(), name: text(parsed.body?.name, 200), phone: text(parsed.body?.phone, 60),
@@ -2276,6 +2450,9 @@ async function handleContact(request, env, ctx) {
   if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
   const parsed = await contactBody(request);
   const formCheckToken = takeFormCheckToken(parsed.body);
+  // Where the visit started: never part of what the visitor wrote, and never a reason to refuse it.
+  const source = takeSource(parsed.body, request);
+  const news = takeNewsTick(parsed.body);
   // A form copied with its own questions names itself and its page; the questions are read from that page as this
   // website serves it, never from what the visitor sent.
   const questions = parsed.body && typeof parsed.body === "object" && Object.hasOwn(parsed.body, "form")
@@ -2288,6 +2465,7 @@ async function handleContact(request, env, ctx) {
   const result = evaluateSubmission({
     ...parsed,
     questions,
+    news,
     ip: request.headers.get("cf-connecting-ip") || "unknown",
     salt: CONTACT_RATE_SALT,
     siteId: CONTACT_SITE_ID,
@@ -2295,6 +2473,7 @@ async function handleContact(request, env, ctx) {
     recipient: CONTACT_RECIPIENT || (platformDelivery ? "form-recipient@jaybirddigital.com" : ""),
     from: { name: CONTACT_SITE_LABEL, email: CONTACT_SENDER || (platformDelivery ? "forms@jaybirddigital.com" : "") },
     siteLabel: CONTACT_SITE_LABEL,
+    sourceLine: sourceLine(source, [new URL(request.url).hostname]),
     receivedAt: new Date().toISOString()
   });
 
@@ -2329,12 +2508,18 @@ async function handleContact(request, env, ctx) {
   }
   if (result.outcome === "deliver") {
     ctx.waitUntil((platformDelivery
-      ? deliverThroughPlatform(env, result.email, "", formId).then((outcome) => {
+      ? deliverThroughPlatform(env, result.email, "", formId, source).then((outcome) => {
         if (outcome.delivered || !outcome.fallback || !CONTACT_CONFIGURED || !env.EMAIL) return outcome.delivered ? null : Promise.reject(new Error("not delivered"));
         console.error(JSON.stringify({ event: "contact_platform_fallback", detail: String(outcome.detail || "").slice(0, 120) }));
         return deliverContactEmail(env, result.email);
       })
       : deliverContactEmail(env, result.email)).catch(() => console.error(JSON.stringify({ event: "contact_delivery_failed" }))));
+    // The news tick: apart from the message, which is delivered whatever becomes of the signup.
+    if (result.news && signupToken(env)) {
+      ctx.waitUntil(captureSubscriber(request, env, { ...result.news, consent: true, source })
+        .then((response) => { if (!response.ok) throw new Error(String(response.status)); })
+        .catch((error) => console.error(JSON.stringify({ event: "contact_news_failed", detail: String(error?.message || "").slice(0, 60) }))));
+    }
   }
   return contactResponse(result, request, result.status, env);
 }
@@ -2377,11 +2562,11 @@ function uncheckedEmail(email) {
     html: String(email.html || "").replace("<body>", "<body><p><em>" + UNCHECKED_NOTE + "</em></p>") };
 }
 
-async function deliverThroughPlatform(env, email, proof, formId = "") {
+async function deliverThroughPlatform(env, email, proof, formId = "", source = null) {
   try {
     const response = await fetch(SUBSCRIBER_PLATFORM_ORIGIN + "/api/forms/deliver", {
       method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0" },
+      headers: { "content-type": "application/json", accept: "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0", ...passSource(source) },
       body: JSON.stringify({ siteId: CONTACT_SITE_ID, token: env.WW_FORM_DELIVERY_TOKEN, ...(proof ? { proof } : {}), ...(formId ? { form: formId } : {}),
         email: { subject: email.subject, text: email.text, html: email.html, replyTo: email.replyTo } })
     });
@@ -2735,8 +2920,11 @@ const { routeRsvp } = (function createRsvpRuntime({ siteId, siteName, platformOr
       // Only what the page sends, and this website's own id, never one the page names.
       body = { siteId, action, code: String(parsed.code || "").slice(0, 32), ...(action === "save" ? { reply: parsed.reply, ...(typeof parsed.version === "string" ? { version: parsed.version.slice(0, 40) } : {}) } : {}) };
     } catch { return reply({ error: "Invalid request." }, 400); }
+    // Where the visit started (public/lead-source-site.js), as the website checked it; the platform checks it again.
+    const source = action === "save" ? request.headers.get("x-ww-source") || "" : "";
+    const cameFrom = source.length <= 6000 && /^[A-Za-z0-9%._~!*'()-]+$/.test(source) ? { "x-ww-source": source } : {};
     try {
-      const upstream = await fetch(platformOrigin + "/api/site-rsvp", { method: "POST", redirect: "manual", headers: { accept: "application/json", "content-type": "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
+      const upstream = await fetch(platformOrigin + "/api/site-rsvp", { method: "POST", redirect: "manual", headers: { accept: "application/json", "content-type": "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0", ...cameFrom }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
       // A redirect is refused, not followed, so the code never travels to a second address.
       if (upstream.type === "opaqueredirect" || (upstream.status >= 300 && upstream.status < 400)) { await upstream.body?.cancel().catch(() => {}); throw new Error("redirect"); }
       return new Response(upstream.body, { status: upstream.status, headers: { ...privateHeaders, "content-type": "application/json; charset=utf-8" } });
@@ -2916,6 +3104,8 @@ const siteRequestHandler = {
         formDelivery: 1,
         // Copied forms ask for no card or bank details and /api/contact keeps none (scripts/contact-form-lib.mjs).
         paymentDetailsGuard: 1,
+        // A message form may carry a "Sign up for news and updates" tick (withNewsTick, handleContact).
+        formNews: 1,
         platformDelivery: Boolean(env.WW_FORM_DELIVERY_TOKEN),
         // A short key of the token, so the platform can tell a stale one and replace it; it reveals nothing usable.
         ...(env.WW_FORM_DELIVERY_TOKEN ? { platformDeliveryKey: await formTokenKey(env.WW_FORM_DELIVERY_TOKEN) } : {}),
@@ -3057,7 +3247,7 @@ const siteRequestHandler = {
     // /about-us/ find the same redirect.
     const target = REDIRECTS[url.pathname] || REDIRECTS[url.pathname + "/"] || REDIRECTS[url.pathname.replace(/\/$/, "")];
     if (target && target !== url.pathname) {
-      return Response.redirect(new URL(target + url.search, url.origin).toString(), 301);
+      return Response.redirect(new URL(withAskedQuery(target, url.search), url.origin).toString(), 301);
     }
     // Canonical is declared here, not in the page, and as a header rather than
     // a <link>.
@@ -3069,9 +3259,9 @@ const siteRequestHandler = {
     // Google reads Link: rel="canonical" exactly as it reads the tag, and doing
     // it in a header costs nothing: the HTML is not parsed or rewritten.
     // A copied form never asks for card or bank details, even on a page built before the rule (contact-form-lib.mjs).
-    const response = withoutPaymentQuestions(withManagedFormCheck(
+    const response = withNewsTick(withoutPaymentQuestions(withManagedFormCheck(
       await addOrderHistoryNavigation(await addCommerceNavigation(await env.ASSETS.fetch(request), env), env), env, request
-    ));
+    )), () => newsTickOffered(env));
     const type = response.headers.get("content-type") || "";
     if (response.status === 404) return missingPage(request, env, url, response);
     if (!type.includes("text/html") || !response.ok) return response;
@@ -3095,7 +3285,9 @@ export default withSiteContent(siteHandler, {
   binding: "MEDIA",
   formCheck: signupFormCheck,
   // This Worker takes sign-up forms at /api/join, so the content layer draws them (public/signup-forms-site.js).
-  joinFormCheck: (env, language) => signupFormCheck(env, language, "join")
+  joinFormCheck: (env, language) => signupFormCheck(env, language, "join"),
+  // This Worker takes where a visit started out of its forms and carries it on, so its pages may send it (public/lead-source-site.js).
+  leadSource: true
 });
 
 // BEGIN MANAGED SHOP COLLECTIONS
@@ -3348,7 +3540,20 @@ function resolveShopCollection(snapshot, pathname, config = {}, collections = nu
   if (alias) {
     const year = alias[3].length === 2 ? `20${alias[3]}` : alias[3];
     const canonical = `/shop/foc/${year}-${alias[1].padStart(2,"0")}-${alias[2].padStart(2,"0")}/`;
-    return { path: canonical, group: index.find(group => group.path === canonical) || null };
+    const exact = index.find(group => group.path === canonical);
+    if (exact) return { path: canonical, group: exact };
+    // A shop names its cutoff lists by another day of the same week than its products carry: Banner's Cave's Shopify
+    // collections are named by the Sunday (foc-12-27-2026) and each comic's cutoff is the Monday (2026-12-28), so every
+    // old link to an upcoming list answered "not found" on the copy (a check of its menu's addresses, Dec 23). The
+    // nearest list within three days is that week's; with none, the cutoff has passed and the address is not found.
+    const asked = Date.UTC(Number(year), Number(alias[1]) - 1, Number(alias[2]));
+    let nearest = null, distance = 3 * 86400000 + 1;
+    for (const group of index) {
+      const day = /^\/shop\/foc\/(\d{4})-(\d{2})-(\d{2})\/$/.exec(group.path || "");
+      const apart = day ? Math.abs(Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3])) - asked) : Infinity;
+      if (apart < distance) { nearest = group; distance = apart; }
+    }
+    return nearest ? { path: nearest.path, group: nearest } : { path: canonical, group: null };
   }
   const known = [...config.routes || [], ...(snapshot?.collectionRoutePaths || []).map(path=>({path}))].some(route => `${route.path.replace(/\/+$/, "")}/` === path);
   if (known || /^\/(?:shop\/foc\/|categories\/|collections\/)/i.test(path)) return { path, group: null };
@@ -3385,10 +3590,14 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
   // Whether a category with nothing in it is left out of the menu, the page list and the sitemap. Not where the website
   // has a page of its own there: that page is served (serveManagedShopCollection), so it keeps its place. Nor where the
   // whole shop is empty: the page that is the shop stays in the menu until its first product is in. Grade A Jumbo Egg's
-  // "Shop" had left its menu this way while its shop was on (Dec 14 2026).
+  // "Shop" had left its menu this way while its shop was on (Dec 14 2026). Under a collection's own prefixes an empty
+  // list page is left out, but a page of the website's own words is not: Banner's Cave's /collections/ and
+  // /collections/about-us/ were served and missing from its sitemap (December 2026). /collections/all/ is always the
+  // store's redirect.
   const leftOut = async (env, path, index) => {
-    if (/^\/(?:shop\/foc|categories|collections)\//i.test(path)) return true;
+    if (/^\/collections\/all\/?$/i.test(path)) return true;
     const own = await ownPage(env, path);
+    if (/^\/(?:shop\/foc|categories|collections)\//i.test(path)) return own !== "page";
     return own === "list" ? index.length > 0 : !own;
   };
   const totalOf = (snapshot, params) => remembered(snapshot, "total " + params.toString(), () => projectShopCatalog(snapshot, params).pagination?.total);

@@ -341,6 +341,12 @@ export function formIssues(html) {
     }
     if (path === "/api/contact") {
       if (method !== "post") issues.push("managed contact form must use POST");
+      // The news tick (docs/email/form-news-tick.md) is words only: the website's server draws the box, never ticked.
+      const news = form.find("[data-ww-form-news]");
+      if (news.length > 1) issues.push("message form has more than one news tick; keep one");
+      if (news.find("input").length || form.find('input[name="news"]').length) {
+        issues.push("the news tick on a message form is words only (<p data-ww-form-news hidden>words</p>); the website draws its box, never ticked in advance");
+      }
       return;
     }
     if (method !== "post") return;
@@ -661,9 +667,8 @@ export function documentIssues(html, { route = "/", origin = "" } = {}) {
   if (!title) issues.push("no <title>");
   else if (title.length > TITLE_MAX) issues.push(`<title> is ${title.length} characters; over ${TITLE_MAX} is truncated in search results`);
 
-  const description = firstMatch(source, /<meta\b[^>]*\bname\s*=\s*["']description["'][^>]*\bcontent\s*=\s*["']([^"']*)["']/i);
-  if (!description) issues.push("no meta description");
-  else if (description.length > DESCRIPTION_MAX) issues.push(`meta description is ${description.length} characters; over ${DESCRIPTION_MAX} is truncated`);
+  // Overlong is a warning (documentLengthWarnings): a search result cutting the tail breaks nothing on the page.
+  if (!pageDescription(source)) issues.push("no meta description");
 
   // A canonical in the markup is optional, and for a managed site it is the
   // wrong place: the generator cannot know whether this site will be reached on
@@ -680,6 +685,21 @@ export function documentIssues(html, { route = "/", origin = "" } = {}) {
     }
   }
   return issues;
+}
+
+// The description runs to its own closing quote: "Guess Who's Coming to Dinner" inside double quotes is one value.
+function pageDescription(source) {
+  const match = /<meta\b[^>]*\bname\s*=\s*["']description["'][^>]*\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(String(source));
+  return match ? (match[1] ?? match[2] ?? "").trim() : "";
+}
+
+// A description over 160 characters is cut short in search results: worth saying, never a reason to hold a page. Limits
+// belong only where the page would break (owner, Dec 15). A failure here held every copy whose original's description ran
+// long, and the search step then shortened the owner's own words to fit (Brooke Arnold's copy, Dec 23).
+export function documentLengthWarnings(html) {
+  const description = pageDescription(html);
+  return description.length > DESCRIPTION_MAX
+    ? [`meta description is ${description.length} characters; over ${DESCRIPTION_MAX} is cut short in search results`] : [];
 }
 
 // What a page's response has to carry, checked where the origin is known. The
@@ -1135,6 +1155,7 @@ export async function pageStandardsFindings(html, { route = "/", file = null, or
   if (sanitizeManagedHtml(html) !== html) failures.push("contains active content forbidden in a managed static site");
 
   const warnings = [
+    ...documentLengthWarnings(html),
     ...imageDimensionIssues(html),
     ...linkQualityIssues(html),
     ...socialMetaIssues(html),

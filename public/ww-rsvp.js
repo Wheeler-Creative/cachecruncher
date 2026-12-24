@@ -36,7 +36,7 @@ const WORDS = {
     forYou: (label) => `This invitation is for ${label}.`, notYou: "Not you?",
     changed: "Someone in your household changed this reply a moment ago. Here it is now; change it again if you need to.",
     you: "You", yourName: "Your name", theirName: "Their name", addPerson: "Add someone coming with you", remove: "Remove", phone: "Phone number", email: "Email address",
-    needFullName: "Please write a name for everyone.", needEmail: "Please give an email address, like name@example.com.", needPhone: "Please give a phone number.",
+    needFullName: "Please write a name for everyone.", needEmail: "Please give an email address, like name@example.com.", needPhone: "Please give a phone number.", needAddress: "Please give your mailing address: street, city, and state or postal code.",
     someoneElse: "Reply for someone else", repliedAs: (label) => `You replied as ${label}.`,
     already: "A reply from this email address is already saved. To change it, use the phone or computer you replied from, or get in touch with the hosts.",
     findTitle: "Find your invitation", findLabel: "Phone number, email address or full name", findButton: "Find my invitation", finding: "Looking…",
@@ -63,7 +63,7 @@ const WORDS = {
     forYou: (label) => `Bu davetiye ${label} için.`, notYou: "Siz değil misiniz?",
     changed: "Hanenizden biri bu yanıtı az önce değiştirdi. Güncel hâli aşağıda; gerekirse yeniden değiştirebilirsiniz.",
     you: "Siz", yourName: "Adınız", theirName: "Adı", addPerson: "Sizinle gelecek birini ekleyin", remove: "Kaldır", phone: "Telefon numarası", email: "E-posta adresi",
-    needFullName: "Lütfen herkes için bir ad yazın.", needEmail: "Lütfen ad@ornek.com gibi bir e-posta adresi yazın.", needPhone: "Lütfen bir telefon numarası yazın.",
+    needFullName: "Lütfen herkes için bir ad yazın.", needEmail: "Lütfen ad@ornek.com gibi bir e-posta adresi yazın.", needPhone: "Lütfen bir telefon numarası yazın.", needAddress: "Lütfen posta adresinizi yazın: sokak, şehir ve il ya da posta kodu.",
     someoneElse: "Başkası için yanıt ver", repliedAs: (label) => `${label} olarak yanıt verdiniz.`,
     already: "Bu e-posta adresinden bir yanıt zaten kaydedilmiş. Değiştirmek için yanıt verdiğiniz telefonu veya bilgisayarı kullanın ya da ev sahipleriyle iletişime geçin.",
     findTitle: "Davetiyenizi bulun", findLabel: "Telefon numarası, e-posta adresi veya ad soyad", findButton: "Davetiyemi bul", finding: "Aranıyor…",
@@ -90,7 +90,7 @@ const WORDS = {
     forYou: (label) => `Esta invitación es para ${label}.`, notYou: "¿No eres tú?",
     changed: "Alguien de tu hogar acaba de cambiar esta respuesta. Aquí está como quedó; cámbiala otra vez si lo necesitas.",
     you: "Tú", yourName: "Tu nombre", theirName: "Su nombre", addPerson: "Añade a quien venga contigo", remove: "Quitar", phone: "Número de teléfono", email: "Correo electrónico",
-    needFullName: "Escribe un nombre para cada persona.", needEmail: "Escribe un correo electrónico, como nombre@ejemplo.com.", needPhone: "Escribe un número de teléfono.",
+    needFullName: "Escribe un nombre para cada persona.", needEmail: "Escribe un correo electrónico, como nombre@ejemplo.com.", needPhone: "Escribe un número de teléfono.", needAddress: "Escribe tu dirección postal: calle, ciudad y provincia o código postal.",
     someoneElse: "Responder por otra persona", repliedAs: (label) => `Respondiste como ${label}.`,
     already: "Ya hay una respuesta guardada con este correo. Para cambiarla, usa el teléfono u ordenador desde el que respondiste o ponte en contacto con los anfitriones.",
     findTitle: "Busca tu invitación", findLabel: "Número de teléfono, correo o nombre completo", findButton: "Buscar mi invitación", finding: "Buscando…",
@@ -210,7 +210,7 @@ function paint() {
 // ── The reply as it is being written ────────────────────────────────────────────────────────────────────────────
 function startDraft() {
   const reply = view.guest.reply || {};
-  draft = { people: {}, answers: { ...(reply.answers || {}) }, message: reply.message || "", sitNear: reply.sitNear || "", address: { ...(reply.address || view.guest.address || {}) },
+  draft = { people: {}, answers: { ...(reply.answers || {}) }, message: reply.message || "", sitNear: reply.sitNear || "", address: { ...(reply.address || {}) },
     contact: { phone: "", email: "", ...(reply.contact || {}) } };
   for (const person of view.guest.people) {
     const given = reply.people?.[person.id] || {};
@@ -228,8 +228,9 @@ function problem() {
   const words = t(), settings = view.invitation.settings;
   if (view.open) for (const person of view.guest.people) if (!draft.people[person.id].name.trim()) return { message: words.needFullName, focus: `${person.id}-name` };
   if (settings.askContact) {
-    if (!/^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/.test(draft.contact.email.trim())) return { message: words.needEmail, focus: "wwr-email" };
-    if ((draft.contact.phone.match(/\d/g) || []).length < 7) return { message: words.needPhone, focus: "wwr-phone" };
+    const asked = contactAsked(), email = draft.contact.email.trim(), phone = draft.contact.phone.trim();
+    if ((asked.email === "required" || (asked.email === "optional" && email)) && !/^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/.test(email)) return { message: words.needEmail, focus: "wwr-email" };
+    if ((asked.phone === "required" || (asked.phone === "optional" && phone)) && (phone.match(/\d/g) || []).length < 7) return { message: words.needPhone, focus: "wwr-phone" };
   }
   for (const person of view.guest.people) {
     for (const event of view.invitation.events) {
@@ -248,6 +249,11 @@ function problem() {
       const value = draft.people[person.id].answers[question.id];
       if (askedOf(question, person) && (value === undefined || value === "")) return { message: words.required(`${question.label} (${personName(person)})`), focus: `${person.id}-${question.id}` };
     }
+  }
+  if (settings.addressRequired) {
+    const given = (key) => String(draft.address[key] || "").trim();
+    const missing = !given("line1") ? "line1" : !given("city") ? "city" : !given("region") && !given("postalCode") ? "postalCode" : "";
+    if (missing) return { message: words.needAddress, focus: `wwr-${missing}` };
   }
   return null;
 }
@@ -355,16 +361,24 @@ function addPerson(refresh) {
   document.getElementById(`${id}-name`)?.focus();
 }
 
+// Which of a phone number and an email address this reply asks, and whether each must be given: "off", "optional" or
+// "required".
+const contactAsked = () => view.invitation.settings.contact || { phone: "required", email: "required" };
+// A star on what must be given, "(optional)" on what needn't.
+const mark = (required) => (required ? el("span", { class: "wwr-required", "aria-hidden": "true" }, " *") : el("span", { class: "wwr-muted" }, ` (${t().optional})`));
+
 // The phone number and email address asked with the reply.
 function contactFields() {
-  const words = t();
+  const words = t(), asked = contactAsked();
   const field = (key, type, autocomplete, label) => {
-    const input = el("input", { id: `wwr-${key}`, type, autocomplete, maxlength: key === "email" ? "320" : "60", "aria-required": "true" });
+    if (asked[key] === "off") return null;
+    const required = asked[key] === "required";
+    const input = el("input", { id: `wwr-${key}`, type, autocomplete, maxlength: key === "email" ? "320" : "60", ...(required ? { "aria-required": "true" } : {}) });
     input.value = draft.contact[key] || "";
     input.addEventListener("input", () => { draft.contact[key] = input.value; });
-    return el("div", { class: "wwr-field" }, el("label", { for: `wwr-${key}` }, label, el("span", { class: "wwr-required", "aria-hidden": "true" }, " *")), input);
+    return el("div", { class: "wwr-field" }, el("label", { for: `wwr-${key}` }, label, mark(required)), input);
   };
-  return el("div", { class: "wwr-contact" }, field("phone", "tel", "tel", words.phone), field("email", "email", "email", words.email));
+  return el("div", { class: "wwr-contact" }, ...[field("phone", "tel", "tel", words.phone), field("email", "email", "email", words.email)].filter(Boolean));
 }
 
 function form() {
@@ -406,12 +420,13 @@ function form() {
   }
   if (settings.askAddress) {
     const field = (key, autocomplete) => {
-      const input = el("input", { id: `wwr-${key}`, type: "text", autocomplete, maxlength: key.startsWith("line") ? "160" : "80" });
+      const input = el("input", { id: `wwr-${key}`, type: "text", autocomplete, maxlength: key.startsWith("line") ? "160" : "80",
+        ...(settings.addressRequired && ["line1", "city"].includes(key) ? { "aria-required": "true" } : {}) });
       input.value = draft.address[key] || "";
       input.addEventListener("input", () => { draft.address[key] = input.value; });
       return el("div", { class: `wwr-field wwr-address-${key}` }, el("label", { for: `wwr-${key}` }, words[key]), input);
     };
-    box.append(el("fieldset", { class: "wwr-person wwr-address" }, el("legend", {}, words.address, el("span", { class: "wwr-muted" }, ` (${words.optional})`)),
+    box.append(el("fieldset", { class: "wwr-person wwr-address" }, el("legend", {}, words.address, mark(settings.addressRequired)),
       field("line1", "address-line1"), field("line2", "address-line2"), field("city", "address-level2"), field("region", "address-level1"),
       field("postalCode", "postal-code"), field("country", "country-name")));
   }

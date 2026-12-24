@@ -63,7 +63,8 @@ export const CONTENT_VERSION = 1;
 // 5: a sentence's words with **bold**, *italic* and line breaks (FORMAT_ATTRIBUTE).
 // 6: the business's own listings (seo.sameAs) added to its structured data.
 // 7: a picture place nobody has filled is hidden from visitors (EMPTY_PICTURE_PLACE_CSS).
-export const CONTENT_RULES_VERSION = 7;
+// 8: an email or phone field that holds other words (holdsAddress) shows them, linked only where its own link says.
+export const CONTENT_RULES_VERSION = 8;
 
 export const EDIT_ATTRIBUTE = "data-ww-edit";
 export const KIND_ATTRIBUTE = "data-ww-kind";
@@ -110,6 +111,20 @@ const digits = (value) => String(value ?? "").replace(/\D/g, "");
 // than showing what the owner wrote.
 export function normalizeEmail(value) {
   return String(value ?? "").trim().replace(/^mailto:/i, "").trim();
+}
+
+const EMAIL_ADDRESS = /^[^\s@<>"'`\\()[\],;:]+@[^\s@<>"'`\\()[\],;:]+\.[A-Za-z]{2,}$/;
+
+// Whether an email or phone field holds its kind of address. One that holds other words is words: they show, and go
+// where the field's own link says, or nowhere. An owner who asked for their Instagram where the footer had their email
+// got href="mailto:@claravoss.dances", and was told it linked to Instagram (first-hour replay, Dec 23 2026).
+export function holdsAddress(kind, value) {
+  if (kind === "email") return EMAIL_ADDRESS.test(normalizeEmail(value));
+  if (kind === "phone") {
+    const count = digits(value).length;
+    return count >= 7 && count <= 15 && !/[A-Za-z@]/.test(String(value ?? ""));
+  }
+  return true;
 }
 
 export function normalizePhone(value) {
@@ -277,12 +292,13 @@ export function normalizeLinkTarget(raw) {
   return "";
 }
 
-export function normalizeLink(raw, kind) {
+export function normalizeLink(raw, kind, value) {
   if (!raw || typeof raw !== "object") return null;
   const text = String(raw.text ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, LINK_TEXT_MAX);
-  // Their address is already the target: only the words shown can change.
-  if (kind === "email" || kind === "phone") return text ? { text } : null;
-  if (kind !== "text" && kind !== "multiline" && kind !== "image") return null;
+  // Their address is already the target: only the words shown can change. One holding other words links like words.
+  const words = (kind === "email" || kind === "phone") && value !== undefined && !holdsAddress(kind, value);
+  if ((kind === "email" || kind === "phone") && !words) return text ? { text } : null;
+  if (kind !== "text" && kind !== "multiline" && kind !== "image" && !words) return null;
   const href = normalizeLinkTarget(raw.href);
   if (!href) return null;
   return {
@@ -705,7 +721,7 @@ export function parseContent(text) {
     if (typeof raw !== "string") continue;
     const kind = typeof entry === "object" && isKnownKind(entry?.kind) ? entry.kind : null;
     const value = ((kind && KINDS[kind].normalize?.(raw)) ?? raw).trim();
-    const link = kind && typeof entry === "object" ? normalizeLink(entry.link, kind) : null;
+    const link = kind && typeof entry === "object" ? normalizeLink(entry.link, kind, raw) : null;
     if (!value && entry?.clear === true && (kind === "text" || kind === "multiline")) {
       values[id] = { value: "", kind, clear: true, ...(link ? { link } : {}) };
       continue;
@@ -1078,6 +1094,9 @@ export function contentTransforms(content, { highlight = "", preview = null, ori
       const kind = element.getAttribute(attributes.kind);
       if (!isKnownKind(kind)) return;
       const rendered = KINDS[kind].render(stored.value) || {};
+      // An email or phone field holding other words shows them, and is a link only where its own link says.
+      const asWords = (kind === "email" || kind === "phone") && !holdsAddress(kind, stored.value);
+      if (asWords) Object.assign(rendered, { text: String(stored.value ?? "").trim(), href: "" });
       if (kind === "image" && stored.alt) rendered.alt = stored.alt;
       // Dedicated legacy buckets use their own public route; the image index
       // carries that route so every language resolves the same saved photo.
@@ -1104,7 +1123,7 @@ export function contentTransforms(content, { highlight = "", preview = null, ori
       const link = stored.link || null;
       const inLink = element.getAttribute(IN_LINK_ATTRIBUTE) !== null;
       // Words the owner chose for an address that stays the target: "Contact", not the whole email.
-      const words = (kind === "email" || kind === "phone") && link?.text ? link.text : "";
+      const words = (kind === "email" || kind === "phone") && !asWords && link?.text ? link.text : "";
 
       // The link first. An element whose words are replaced but whose link is
       // not is a link that says one thing and does another.
@@ -1112,8 +1131,11 @@ export function contentTransforms(content, { highlight = "", preview = null, ori
         && element.getAttribute("href") !== null) {
         element.setAttribute("href", rendered.href);
       }
-      if (link?.href && element.tagName === "a" && (kind === "text" || kind === "multiline")) {
+      if (link?.href && element.tagName === "a" && (kind === "text" || kind === "multiline" || asWords)) {
         retargetAnchor(element, link.href, link.newTab);
+      } else if (asWords && element.tagName === "a") {
+        // Words, not an address: the page's own mailto: or tel: would send a visitor to the old one.
+        element.removeAttribute("href");
       }
       if (rendered.src) {
         const style = mergedCropStyle(element.getAttribute("style"), stored.crop);

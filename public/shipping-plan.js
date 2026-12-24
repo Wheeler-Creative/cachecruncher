@@ -85,7 +85,7 @@
     agreeLabel.append(agree, node("span", "I agree to these shipping terms."));
     const needsCard = plan.collect === "card" && !member.card;
     const submit = node("button", needsCard ? "Agree and add a card" : "Join plan", { type: "submit" });
-    form.append(fieldset, agreeLabel, ...(needsCard ? [node("p", "You'll add a card on Stripe's secure page. Nothing is charged until a shipment goes out.")] : []), submit);
+    form.append(fieldset, agreeLabel, ...(needsCard ? [node("p", "You'll add a card on a secure page. Nothing is charged until a shipment goes out.")] : []), submit);
     form.addEventListener("submit", event => {
       event.preventDefault();
       withBusy(submit, async () => {

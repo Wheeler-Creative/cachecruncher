@@ -28,9 +28,10 @@ import { composeCollectionPage, pageAdditions } from "./collection-pages-site.js
 // 12: a repeating event's page folds every date still to come under "All N dates" below its next five (walk E3).
 // 13: an event or a repeating event with no page of its own (own_page false, the snapshot's `line` and `withoutPage`):
 // its line on the list carries an id, and its kept address answers with a permanent redirect to that line.
+// 14: arriving at that line leaves room for a header pinned to the top of the window, as high as the website measured it.
 // A website's Worker that answers with a lower x-ww-dated is brought up to date through the site runtime upgrade,
 // never through an edit.
-export const DATED_RENDER_VERSION = 13;
+export const DATED_RENDER_VERSION = 14;
 
 const escape = (text) => String(text ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const PATH = /^\/[a-z0-9]+(?:-[a-z0-9]+)*\/$/;
@@ -176,6 +177,7 @@ body[class*="button-shape-pill"] .ww-dated{--ww-br:999px}
 .ww-dated-list{list-style:none;margin:0;padding:0}
 .ww-dated-item{display:grid;grid-template-columns:9rem minmax(0,1fr);grid-template-areas:"when body";gap:.5rem clamp(1.25rem,3vw,2.25rem);align-items:start;margin:0;padding:1.6rem 0;border-top:1px solid var(--ww-line)}
 .ww-dated-item:last-child{border-bottom:1px solid var(--ww-line)}
+.ww-dated-item[id]{scroll-margin-top:calc(var(--ww-header-height,6rem) + 1rem)}
 .ww-dated-item.has-picture{grid-template-columns:9rem minmax(0,1fr) minmax(8rem,15rem)}
 .ww-dated-item.has-picture{grid-template-areas:"when body pic"}
 .ww-dated-when{grid-area:when;font-weight:700;font-size:1.1rem;line-height:1.3}.ww-dated-when small{display:block;margin-top:.15rem;font-size:.92rem;font-weight:400;color:var(--ww-quiet)}
