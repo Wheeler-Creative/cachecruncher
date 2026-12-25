@@ -16573,6 +16573,15 @@ async function languageBuild(site, rendered, { strict = false, strictLanguages =
     throw error;
   });
   const pages2 = rendered.filter(([, html]) => !load4(html)("meta[name=robots]").attr("content")?.includes("noindex")).map(([file, html]) => [file, protectLanguageBrand(ownerLanguageSource(html, snapshot), config.keep || [])]);
+  const languages = [source, ...targets];
+  const slashed = new Set(pages2.filter(([file, html]) => {
+    const canonical = decoded(canonicalPath(html, origin) || "");
+    return canonical.endsWith("/") && normalizeRoute2(canonical) === fileRoute(file);
+  }).map(([file]) => file));
+  const route2 = (language, file) => {
+    const address = language === source ? fileRoute(file) : localizedRoute(fileRoute(file), language);
+    return slashed.has(file) && !address.endsWith("/") ? `${address}/` : address;
+  };
   const catalogs = /* @__PURE__ */ new Map();
   for (const target of targets) catalogs.set(target, readCatalog(await readFile2(path2.join(site, `i18n/${target}.json`), "utf8"), { source, target }));
   const scripts = await referencedLanguageScripts(site, pages2);
@@ -16584,15 +16593,13 @@ async function languageBuild(site, rendered, { strict = false, strictLanguages =
       source,
       target,
       scriptFiles: new Set(scripts.map((item) => item.file)),
-      routeMap: new Map(pages2.map(([file]) => [fileRoute(file), localizedRoute(fileRoute(file), target)]))
+      routeMap: new Map(pages2.map(([file]) => [fileRoute(file), route2(target, file)]))
     });
     moduleWarnings.push(...result.missing.map((gap) => ({ ...gap, language: target })));
     if (script.inline) script.localized ||= /* @__PURE__ */ new Map();
     if (script.inline) script.localized.set(target, result.source);
     else assets.push([localizedScriptPath(target, script.file), result.source]);
   }
-  const languages = [source, ...targets];
-  const route2 = (language, file) => language === source ? fileRoute(file) : localizedRoute(fileRoute(file), language);
   const outputs = new Map(rendered);
   const warnings = moduleWarnings;
   for (const [file, original] of pages2) {
@@ -16609,7 +16616,7 @@ async function languageBuild(site, rendered, { strict = false, strictLanguages =
         warnings.push(...result.untranslated.map((gap) => ({ file, language, ...gap })));
         html = result.html;
         const $3 = load4(html);
-        preserveLanguageResources($3, { file, original, origin, language, pages: pages2 });
+        preserveLanguageResources($3, { file, original, origin, pages: pages2, route: (name) => route2(language, name) });
         rewriteLanguageScripts($3, file, language, scripts);
         for (const script of scripts.filter((item) => item.inline?.page === file)) {
           $3("script:not([src])").eq(script.inline.index).html(script.localized.get(language).replace(/<\/script/gi, "<\\/script"));
@@ -16690,12 +16697,12 @@ async function languageClientAssets(site) {
   return [["site.js", source.replace(start, `${start}
   if (document.querySelector('[data-ww-language-switch]')) return;`)]];
 }
-function preserveLanguageResources($2, { file, original, origin, language, pages: pages2 }) {
+function preserveLanguageResources($2, { file, original, origin, pages: pages2, route: route2 }) {
   const sourceOrigin = origin || "https://website.invalid";
   const sourceURL = new URL(`/${file}`, sourceOrigin);
   const originalBase = load4(original)("base[href]").first().attr("href");
   const baseURL = originalBase ? new URL(originalBase, sourceURL) : sourceURL;
-  const routes = new Map(pages2.map(([name]) => [fileRoute(name), localizedRoute(fileRoute(name), language)]));
+  const routes = new Map(pages2.map(([name]) => [fileRoute(name), route2(name)]));
   $2("a[href], area[href]").each((_, node) => {
     const href = $2(node).attr("href");
     if (!href || /^(?:\/\/|[a-z][a-z0-9+.-]*:)/i.test(href)) return;

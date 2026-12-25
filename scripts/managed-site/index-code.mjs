@@ -119,21 +119,33 @@ async function indexAvailable() {
   throw new Error(`Unable to probe code index: ${detail}`);
 }
 
-async function replaceIndex(repositoryId, chunks) {
-  const remove = await fetch(restUrl("site_code_chunks", `?repository_id=eq.${encodeURIComponent(repositoryId)}`), {
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// One database write, tried again when the database is busy or cannot be reached.
+async function write(what, url, init, wait) {
+  for (let attempt = 1; ; attempt += 1) {
+    const response = await fetch(url, init).catch((error) => ({ ok: false, status: 503, text: async () => error?.message || String(error) }));
+    if (response.ok) return;
+    if (attempt >= 4 || (response.status !== 429 && response.status < 500)) throw new Error(`${what}: ${await response.text()}`);
+    await wait(attempt * 2000);
+  }
+}
+
+// The new rows go in over the old ones (one row for each piece of a file), and only once every one is written are the
+// rows this run did not write removed: a write that fails leaves the assistant the files it had.
+export async function replaceIndex(repositoryId, chunks, { wait = pause } = {}) {
+  const writtenAt = new Date().toISOString();
+  for (let offset = 0; offset < chunks.length; offset += 100) {
+    await write("Unable to write code index", restUrl("site_code_chunks", "?on_conflict=repository_id,file_path,chunk_index"), {
+      method: "POST",
+      headers: headers({ Prefer: "resolution=merge-duplicates,return=minimal" }),
+      body: JSON.stringify(chunks.slice(offset, offset + 100).map((chunk) => ({ ...chunk, updated_at: writtenAt })))
+    }, wait);
+  }
+  await write("Unable to clear previous code index", restUrl("site_code_chunks", `?repository_id=eq.${encodeURIComponent(repositoryId)}&updated_at=lt.${encodeURIComponent(writtenAt)}`), {
     method: "DELETE",
     headers: headers({ Prefer: "return=minimal" })
-  });
-  if (!remove.ok) throw new Error(`Unable to clear previous code index: ${await remove.text()}`);
-
-  for (let offset = 0; offset < chunks.length; offset += 100) {
-    const response = await fetch(restUrl("site_code_chunks"), {
-      method: "POST",
-      headers: headers({ Prefer: "return=minimal" }),
-      body: JSON.stringify(chunks.slice(offset, offset + 100))
-    });
-    if (!response.ok) throw new Error(`Unable to write code index: ${await response.text()}`);
-  }
+  }, wait);
 }
 
 // The forms copied from the old website, for the owner's portal (copied-forms.mjs). A failure here is a warning: the

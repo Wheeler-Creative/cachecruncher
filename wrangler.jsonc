@@ -16,8 +16,7 @@
       "!/app.js",
       "!/site-modules.js",
       "!/site-behaviors.js"
-    ],
-    "not_found_handling": "single-page-application"
+    ]
   },
   "r2_buckets": [
     {

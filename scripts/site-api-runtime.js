@@ -108,14 +108,30 @@ export async function siteApiEgress(request, env = {}, fetchImpl = fetch) {
   return fetchImpl(request);
 }
 
-// One window per visitor and one per site, kept apart from the forms that share the counters.
-async function overLimit(request, env) {
-  const actor = env.CUSTOMER_ACCOUNT_ACTOR_RATE || env.CONTACT_ACTOR_RATE;
-  const site = env.CUSTOMER_ACCOUNT_SITE_RATE || env.CONTACT_SITE_RATE;
+// The integration a form post is for, when the platform's library wrote one into the API (src/integrations/
+// site-api-compose.js writes these two lines): each such post sends an email, a text or a row somewhere.
+function integrationPostedTo(request, source) {
+  if (request.method !== "POST") return "";
+  const route = new URL(request.url).pathname.slice(SITE_API_PREFIX.length).split("/")[0];
+  return /^[a-z0-9-]+$/.test(route) && new RegExp(`^ {2}route: "${route}",\\r?\\n {2}methods: \\[[^\\]\\n]*"POST"`, "m").test(source) ? route : "";
+}
+// The integration whose every post costs the owner money: it also has one small window for the whole website.
+const TEXT_ROUTE = "sms-alert";
+
+// One window per visitor and one per site, kept apart from the forms that share the counters. Every website's Worker
+// counts in the same place at Cloudflare, so the website's id is in every key. A post to an integration
+// has the contact form's smaller windows; everything else, the owner's own code included, has the account pages' ones.
+async function overLimit(request, env, { siteId, source }) {
+  const integration = integrationPostedTo(request, source);
+  const account = [env.CUSTOMER_ACCOUNT_ACTOR_RATE, env.CUSTOMER_ACCOUNT_SITE_RATE], contact = [env.CONTACT_ACTOR_RATE, env.CONTACT_SITE_RATE];
+  const [first, second] = integration ? [contact, account] : [account, contact];
+  const actor = first[0] || second[0], site = first[1] || second[1];
   if (!actor || !site) return false;
   const visitor = request.headers.get("cf-connecting-ip") || "unknown";
-  const [one, all] = await Promise.all([actor.limit({ key: `site-api:${visitor}` }), site.limit({ key: "site-api" })]);
-  return !one.success || !all.success;
+  const windows = integration ? [actor.limit({ key: `site-api-form:${siteId}:${visitor}` }), site.limit({ key: `site-api-form:${siteId}` })]
+    : [actor.limit({ key: `site-api:${siteId}:${visitor}` }), site.limit({ key: `site-api:${siteId}` })];
+  if (integration === TEXT_ROUTE) windows.push(actor.limit({ key: `site-api-text:${siteId}` }));
+  return (await Promise.all(windows)).some((window) => !window.success);
 }
 
 // What is said in the server's log when the API fails: never a key it was handed.
@@ -133,7 +149,7 @@ export async function siteApiResponse(request, env, ctx, { siteId, source }) {
     console.error(JSON.stringify({ event: "site_api_unavailable", siteId, reason: "no loader binding" }));
     return plain(503, UNAVAILABLE);
   }
-  if (await overLimit(request, env)) return plain(429, "Too many requests. Try again in a minute.", { "retry-after": "60" });
+  if (await overLimit(request, env, { siteId, source })) return plain(429, "Too many requests. Try again in a minute.", { "retry-after": "60" });
 
   const keys = siteApiKeys(env);
   const limits = siteApiLimits(env);

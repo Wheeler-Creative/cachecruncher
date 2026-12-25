@@ -305,7 +305,8 @@ export async function localLinkIssues(html, route, siteRoot = null, fileOverride
     try { pathname = new URL(href, `https://generated.invalid${route}`).pathname; } catch { issues.push(`invalid link ${href}`); continue; }
     // An uploaded file or picture is served from the media library, not from public/ (src/content/site-rules.js skips both too).
     if (/^\/(?:media\/files|images)\//.test(pathname)) continue;
-    const relative = decodeURIComponent(pathname).replace(/^\/+/, "");
+    // A stray percent sign (/sale-50%-off/) cannot be decoded: such a link is looked for as it is written.
+    const relative = (() => { try { return decodeURIComponent(pathname); } catch { return pathname; } })().replace(/^\/+/, "");
     const candidates = relative === ""
       ? ["index.html"]
       : [relative, path.join(relative, "index.html"), `${relative.replace(/\/$/, "")}.html`];

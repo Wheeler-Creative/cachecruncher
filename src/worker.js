@@ -1232,7 +1232,7 @@ function renderProductTemplate(template, rows, context) {
   const orderable = selling && selected.active && selected.purchasable && !selected.orderingClosed && selected.catalog?.inStoreOnly !== true;
   const addLabel = !selling || orderable
     ? (selected.catalog?.saleType === "preorder" ? "Pre-order" : String(template.addLabel || "Add to cart"))
-    : selected.catalog?.inStoreOnly === true ? "Available in our shop" : !selected.active ? "Unavailable" : "Sold out";
+    : selected.catalog?.inStoreOnly === true ? "Available in our shop" : !selected.active || options.ready === false ? "Unavailable" : "Sold out";
   const onSale = Boolean(selected.onSale) && selected.regularPriceAmount !== null && selected.regularPriceAmount !== undefined;
   // A product the source priced as a range shows both ends, unless it is on sale or has other options (the projection marks it, shop-catalog.js).
   const language = String(options.language || "").slice(0, 2).toLowerCase();
@@ -1654,7 +1654,7 @@ async function serveCommerceProductPage(request, env, pathname) {
   const layoutChosen = ["single", "carousel", "lux"].includes(product.catalog?.imageLayout) || ["single", "carousel", "lux"].includes(snapshot.storeDisplay?.productPhotos)
     || (product.catalog?.imageLayout === undefined && ["single", "luxury"].includes(product.catalog?.imagePresentation));
   const themed = STORE_PRODUCT_TEMPLATE && !layoutChosen ? renderProductTemplate(STORE_PRODUCT_TEMPLATE, products.filter(onPage),
-    { mode, origin: new URL(request.url).origin, path: route }) : "";
+    { mode, origin: new URL(request.url).origin, path: route, ready: snapshot.checkoutReady !== false }) : "";
   // Where the page's script lists other products to suggest (storeSuggestions in shop-policy.js;
   // docs/commerce/product-suggestions.md): after the reviews, wearing the copied shop's own cards where it kept them.
   const suggested = storeSuggestions(snapshot.storeDisplay, snapshot.built).product
@@ -3660,6 +3660,23 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
     if (/^\/(?:shop\/foc|categories|collections)\//i.test(path)) return own !== "page";
     return own === "list" ? index.length > 0 : !own;
   };
+  // The website's own page of collections (/collections/) stands while one of the collections it lists still leads
+  // somewhere. With every one gone it was pictures with no names or links (Banner's Cave, Dec 23 2026), and the address is
+  // the store's again. Not while the whole shop is empty, and never a page that lists no collections.
+  const ownCollectionsPage = (env, snapshot) => remembered(snapshot, "own collections", async () => {
+    if (!await ownPage(env, "/collections/")) return false;
+    const index = indexOf(snapshot);
+    if (!index.length) return true;
+    const html = await env.ASSETS.fetch(new Request("https://site.invalid/collections/")).then(response => response.text()).catch(() => "");
+    const main = html.slice(Math.max(0, html.search(/<main\b/i))).split(/<\/main>/i)[0];
+    const listed = [...new Set([...main.matchAll(/<a\b[^>]*\shref="(\/[^"?#]+)/gi)].map(match => match[1]))].filter(path => !/^\/collections\/?$/i.test(path));
+    if (listed.length < 2) return true;
+    for (const path of listed) {
+      const match = resolveShopCollection(snapshot, path, SHOP_COLLECTION_CONFIG, index);
+      if (!match || match.group || !await leftOut(env, match.path, index)) return true;
+    }
+    return false;
+  });
   const totalOf = (snapshot, params) => remembered(snapshot, "total " + params.toString(), () => projectShopCatalog(snapshot, params).pagination?.total);
   const indexOf = snapshot => remembered(snapshot, "index", () => shopCollectionIndex(snapshot, SHOP_COLLECTION_CONFIG));
   // The descriptions the shop keeps for its collections (public/commerce/shop-collection-descriptions.js), in a file of
@@ -3715,7 +3732,10 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
     // collections (Shopify keeps that address for it: Caley Cosmetics', Dec 2026, was sent to the store's list of
     // products instead), and a gallery's or an artist's collections are theirs. /collections/all/ is Shopify's list of
     // every product, which is the store's /shop/.
-    if (snapshot?.enabled && ["/collections", "/collections/"].includes(url.pathname) && await ownPage(env, "/collections/")) return null;
+    if (snapshot?.enabled && ["/collections", "/collections/"].includes(url.pathname) && await ownPage(env, "/collections/")) {
+      // 302: its collections may have products again.
+      return await ownCollectionsPage(env, snapshot) ? null : Response.redirect(new URL("/shop/"+url.search,url),302);
+    }
     if (snapshot?.enabled && ["/collections", "/collections/", "/collections/all", "/collections/all/"].includes(url.pathname)) return Response.redirect(new URL("/shop/"+url.search,url),301);
     const match = resolveShopCollection(snapshot, url.pathname, SHOP_COLLECTION_CONFIG, snapshot ? indexOf(snapshot) : undefined);
     if (!match) return null;
@@ -3783,7 +3803,7 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
     if (!snapshot?.enabled) return response;
     const index = indexOf(snapshot);
     const resolve = path => resolveShopCollection(snapshot,path,SHOP_COLLECTION_CONFIG,index);
-    const ownCollections = await ownPage(env, "/collections/");
+    const ownCollections = await ownCollectionsPage(env, snapshot);
     const now = Date.now();
     // The free-shipping announcement (docs/commerce/free-shipping-bar.md) shows only while the shop sells and has an amount
     // orders ship free from; {amount} in its words is that amount, and the store's script counts the shopper's cart toward it.
@@ -3893,7 +3913,11 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
     return Response.json(manifest, {headers:updated.headers});
   }
   async function addCommerceRoutesToSitemap(body, env, origin) {
-    const updated = await legacyaddCommerceRoutesToSitemap(body,env,origin);
+    // Never the cart or the checkout, which no search engine should list, whether the store added them or a sitemap saved
+    // when the website was made still names them: in a catalog or a gallery both answer 404.
+    const updated = String(await legacyaddCommerceRoutesToSitemap(body,env,origin)).replace(/<url>\s*<loc>([^<]+)<\/loc>[\s\S]*?<\/url>/g, (entry, loc) => {
+      try { return /^\/(?:cart|checkout(?:\/success)?)\/?$/.test(new URL(loc,origin).pathname) ? "" : entry; } catch { return entry; }
+    });
     const snapshot = await readCommerceSnapshot(env);
     if (!snapshot?.enabled) return updated;
     const index = shopCollectionIndex(snapshot, SHOP_COLLECTION_CONFIG);
