@@ -115,6 +115,12 @@ export function collectionRoute(pathname, index) {
 const SWITCHES = 'a[hreflang], a[class*="lang"], [class*="lang"] a, [id*="lang"] a';
 // The kinds of search data that make a page an article where it is shared (og:type).
 const ARTICLES = /^(?:BlogPosting|Article|NewsArticle)$/;
+// The home page's body classes a page with no picture under its header keeps: a header over the hero, and that look's
+// colours, are the home page's own (newsletter-site.js drawnBodyClasses takes the same ones off).
+function plainHeaderClasses(value) {
+  const names = String(value || "").split(/\s+/).filter(Boolean);
+  return names.includes("ww-header-overlay") ? names.filter((name) => name !== "ww-header-overlay" && !/^ww-header-look-\d+$/.test(name)) : names;
+}
 const ldJson = (data) => `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, "\\u003c")}</script>`;
 
 // The website's own page with its main content replaced: its header, footer, fonts and colours stay. keepMain keeps
@@ -126,10 +132,13 @@ const ldJson = (data) => `<script type="application/ld+json">${JSON.stringify(da
 // lentTitle is the title of the page lending its design: where that page's own <title> holds it among other words
 // (" | Studio"), the new title takes its place and the other words stay. The <title> alone, when that is longer than
 // search results show, says the title's own first clause instead (leadingClause), and drops the other words if they
-// make it too long again; the page's heading and its share card keep the whole title.
+// make it too long again; the page's heading and its share card keep the whole title. seoTitle is the page's own title
+// for search results, when it has one: the <title> says it as it is.
 // additions are the website's own for this page (pageAdditions): their head, writing before and after the page's
 // content, and data for search engines. Data of the same kind as the platform's own schema stands in for it.
-export function composeCollectionPage(shell, fragment, { title = "", summary = "", origin, canonical = "", image = "", schema = null,
+// fragment.plainHeader: the content has nothing dark of its own at its top, so the home page's header over its hero
+// becomes a plain header above the page. The events list and an event's page have a band there, and leave it out.
+export function composeCollectionPage(shell, fragment, { title = "", seoTitle = "", summary = "", origin, canonical = "", image = "", schema = null,
   keepMain = false, ownHead = false, lentTitle = "", alternates = null, index = null, language = "", homes = null, additions = null } = {}) {
   if (additions) {
     fragment = { ...fragment, body: `${additions.before || ""}${fragment.body}${additions.after || ""}` };
@@ -143,6 +152,7 @@ export function composeCollectionPage(shell, fragment, { title = "", summary = "
   };
   const framed = (written) => framedWith(written, title);
   const searchTitle = (written) => {
+    if (seoTitle) return seoTitle;
     const whole = framed(written);
     const clause = whole.length > SEARCH_TITLE_MAX ? leadingClause(title) : "";
     if (!clause) return whole;
@@ -168,6 +178,12 @@ export function composeCollectionPage(shell, fragment, { title = "", summary = "
       element.prepend(`<base href="${escape(origin)}/">`, { html: true });
       element.append(head, { html: true });
     } });
+  if (fragment.plainHeader) {
+    rewriter = rewriter.on("body", { element(element) {
+      const had = String(element.getAttribute("class") || "").trim(), keeps = plainHeaderClasses(had).join(" ");
+      if (keeps !== had) element.setAttribute("class", keeps);
+    } });
+  }
   // `fragment.first` goes at the top of the head, ahead of the website's stylesheets (a script waits for the stylesheets
   // before it, so what must start at once, the account page's first reads, cannot sit in `head`), but after the tag that
   // names the page's encoding, which a browser looks for in the first 1,024 bytes. A page with no such tag gets it where its
@@ -284,7 +300,7 @@ export async function serveCollection(request, index, { readList, shell, additio
     } else fragment = renderItemFragment({ ...full, id: route.list.id, title: named.title, path: named.path, listPath: named.listPath }, item, { language });
     alternates = route.item.alternates || item.alternates || null;
     const image = route.item.image?.src || item.imageUrl || "";
-    meta = { title: item.title, summary: item.summary || "", image,
+    meta = { title: item.title, seoTitle: String(item.searchTitle || ""), summary: item.summary || "", image,
       schema: full.preset === "blog" ? { "@context": "https://schema.org", "@type": "BlogPosting", headline: item.title,
         ...(item.date ? { datePublished: item.date } : {}), ...(image ? { image: new URL(image, url.origin).href } : {}),
         ...(item.summary ? { description: item.summary } : {}), inLanguage: language, mainEntityOfPage: url.href } : null };
@@ -324,7 +340,7 @@ export async function serveCollection(request, index, { readList, shell, additio
     }
     await lent?.body?.cancel?.();
   }
-  return new Response(request.method === "HEAD" ? null : renderStandalonePage(fragment, { title: meta.title, origin: url.origin, language }), {
+  return new Response(request.method === "HEAD" ? null : renderStandalonePage(fragment, { title: meta.seoTitle || meta.title, origin: url.origin, language }), {
     headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "x-ww-collection": route.list.id }
   });
 }

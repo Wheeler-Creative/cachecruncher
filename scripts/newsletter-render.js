@@ -120,11 +120,25 @@ export function issueDateLabel(issueDate, language = "en") {
   } catch { return match[0]; }
 }
 
+const accentOf = (accent) => /^#[0-9a-f]{6}$/i.test(accent) ? accent : "#1f5885";
+
+// A photo with its caption, and a button: nothing until the owner has filled them in.
+function photoHtml(value, origin) {
+  const src = value?.src ? absolute(value.src, origin) : "";
+  if (!src) return "";
+  return `<img src="${escapeHtml(src)}" alt="${escapeHtml(value.alt || "")}" width="576" style="display:block;width:100%;max-width:576px;height:auto;margin:18px 0 6px;border:0;border-radius:8px">`
+    + (value.caption ? `<p style="margin:0 0 16px;font:13px/1.5 Arial,Helvetica,sans-serif;color:#5b6773">${escapeHtml(value.caption)}</p>` : "");
+}
+function buttonHtml(value, origin, accent) {
+  const href = value?.label && value?.url ? absolute(value.url, origin) : "";
+  return href ? `<p style="margin:22px 0"><a href="${escapeHtml(href)}" style="display:inline-block;padding:13px 24px;border-radius:8px;background:${accent};color:#ffffff;font:700 16px Arial,Helvetica,sans-serif;text-decoration:none">${escapeHtml(value.label)}</a></p>` : "";
+}
+
 export function renderIssueHtml(issue, { siteName = "", origin = "", accent = "#1f5885", language = "en", format = "web", downloadUrl = "" } = {}) {
-  if (["web", "fragment"].includes(format) && issue?.template?.presentation?.kind === "pdf-layout") return renderPdfIssue(issue, { origin, language, downloadUrl, fragment: format === "fragment" });
+  if (["web", "fragment"].includes(format) && issue?.template?.presentation?.kind === "pdf-layout") return renderPdfIssue(issue, { origin, accent, language, downloadUrl, fragment: format === "fragment" });
   const template = issue?.template?.blocks ? issue.template : { blocks: [] };
   const content = issue?.content || {};
-  const safeAccent = /^#[0-9a-f]{6}$/i.test(accent) ? accent : "#1f5885";
+  const safeAccent = accentOf(accent);
   const links = issueLinks(issue);
   // On the website an issue's page has one main heading, its subject: the first heading is it when it says the same,
   // otherwise the subject goes above the issue and every heading of the issue is a heading under it. Email is as written.
@@ -151,17 +165,9 @@ export function renderIssueHtml(issue, { siteName = "", origin = "", accent = "#
         buttonAttributes: (button) => ` style="display:inline-block;padding:10px 18px;border-radius:6px;background:${button.background};color:${button.colour};text-decoration:none;font:600 15px/1.3 Arial,Helvetica,sans-serif"`,
         paragraph: (html) => `<p style="margin:0 0 14px;font:16px/1.65 Georgia,'Times New Roman',serif;color:#1e2a36">${html}</p>`
       }));
-    } else if (block.kind === "image" && value?.src) {
-      const src = absolute(value.src, origin);
-      if (src) {
-        body.push(`<img src="${escapeHtml(src)}" alt="${escapeHtml(value.alt || "")}" width="576" style="display:block;width:100%;max-width:576px;height:auto;margin:18px 0 6px;border:0;border-radius:8px">`);
-        if (value.caption) body.push(`<p style="margin:0 0 16px;font:13px/1.5 Arial,Helvetica,sans-serif;color:#5b6773">${escapeHtml(value.caption)}</p>`);
-      }
-    } else if (block.kind === "button" && value?.label && value?.url) {
-      const href = absolute(value.url, origin);
-      if (href) {
-        body.push(`<p style="margin:22px 0"><a href="${escapeHtml(href)}" style="display:inline-block;padding:13px 24px;border-radius:8px;background:${safeAccent};color:#ffffff;font:700 16px Arial,Helvetica,sans-serif;text-decoration:none">${escapeHtml(value.label)}</a></p>`);
-      }
+    } else {
+      const added = block.kind === "image" ? photoHtml(value, origin) : block.kind === "button" ? buttonHtml(value, origin, safeAccent) : "";
+      if (added) body.push(added);
     }
   }
   const dateLabel = issueDateLabel(issue?.issueDate, language);
@@ -187,7 +193,7 @@ export function renderIssueFragment(issue, options = {}) {
   return renderIssueHtml(issue, { ...options, format: "fragment" });
 }
 
-function renderPdfIssue(issue, { origin, language, downloadUrl, fragment = false }) {
+function renderPdfIssue(issue, { origin, accent, language, downloadUrl, fragment = false }) {
   const blocks = issue.template.blocks || [];
   const keys = new Set(blocks.map((block) => block.key));
   const layout = normalizePresentation(issue.template.presentation, keys);
@@ -258,8 +264,12 @@ function renderPdfIssue(issue, { origin, language, downloadUrl, fragment = false
     return `<section class="pdf-page" style="aspect-ratio:${page.width}/${page.height}">`
       + (page.artwork ? `<img class="pdf-artwork" src="${escapeHtml(absolute(page.artwork, origin))}" alt="" aria-hidden="true">` : "") + parts.map((part) => part.html).join("") + areas + "</section>";
   }).join("");
-  const extra = blocks.filter((block) => !mapped.has(block.key) && block.kind !== "button").map((block) => {
+  // What the owner added to the issue. The button to the PDF the issue came from is left out: "Download PDF" below is it.
+  const pdf = absolute(issue.fileUrl, origin);
+  const extra = blocks.filter((block) => !mapped.has(block.key)).map((block) => {
     const value = content[block.key];
+    if (block.kind === "image") return photoHtml(value, origin);
+    if (block.kind === "button") return pdf && absolute(value?.url, origin) === pdf ? "" : buttonHtml(value, origin, accentOf(accent));
     return typeof value === "string" ? `<section>${plain(value)}</section>` : "";
   }).join("");
   const href = absolute(downloadUrl || issue.fileUrl, origin);

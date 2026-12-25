@@ -236,9 +236,10 @@
     if (check.provider === "turnstile") {
       const box = node("div", "", { class: "ww-review-check" });
       let widget = null, loading = null;
+      // A load that failed is let go, so the next try asks for the script again.
       const load = () => loading || (loading = script("https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit").then(() => {
         widget = window.turnstile.render(box, { sitekey: check.key, action });
-      }));
+      }).catch((error) => { loading = null; throw error; }));
       form.addEventListener("focusin", () => { load().catch(() => {}); }, { once: true });
       return { notice: box, reset() { if (widget != null) window.turnstile.reset(widget); },
         async fields() {

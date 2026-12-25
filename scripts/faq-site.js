@@ -66,7 +66,8 @@ export function renderFaqFragment(index, { language = "en" } = {}) {
       ? lists.map((list) => `<div class="ww-faq-list" data-ww-faq-list="${escape(list.key)}">${renderFaqItems(list)}</div>`).join("")
       : `<p class="ww-faq-empty">${escape(words.none)}</p>`)
     + "</section>";
-  return { head: STYLE, body };
+  // plainHeader: nothing dark at its top for the home page's header to lie over (composeCollectionPage).
+  return { head: STYLE, body, plainHeader: true };
 }
 
 // Serves the FAQ page at /faq/ when the published file asks for one, or null for any other request so the website

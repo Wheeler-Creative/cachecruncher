@@ -37,7 +37,7 @@ import { MESSAGES_RENDER_VERSION, addMessagesBox, messagesAsset, parseMessages, 
 import { PDF_PAGES_PREFIX, parsePdfPages, pdfPagePath, replacePdfLinks, servePdfPage } from "./pdf-pages-site.js";
 import { addLeadSource, leadSourceAsset, withCheckedSource } from "./lead-source-site.js";
 import { JOIN_PREFIX, SIGNUP_FORMS_RENDER_VERSION, addSignupForms, parseSignupForms, serveJoinConfirm, serveJoinPage, signupFormsAsset, signupFormsFor } from "./signup-forms-site.js";
-import { CUSTOMER_RUNTIME_VERSION, SCHEDULER_RENDER_VERSION, addCustomerAccountNav, customerAccountRoute, customerAccountSnapshot, partnerApiRoute, webAppRoute, webAppSnapshot, addWebAppEntry } from './site-customer-runtime.js';
+import { CUSTOMER_RUNTIME_VERSION, SCHEDULER_RENDER_VERSION, bookingLanguage, bookingPageKey, addCustomerAccountNav, customerAccountRoute, customerAccountSnapshot, partnerApiRoute, webAppRoute, webAppSnapshot, addWebAppEntry } from './site-customer-runtime.js';
 
 // Long enough that a page view does not usually pay for a bucket read, short
 // enough that an owner who saves a phone number sees it almost at once.
@@ -207,7 +207,9 @@ export function schedulerSnapshot(text, siteId, portalOrigin = "https://jaybirdd
       || url.searchParams.get("id") !== siteId || [...url.searchParams.keys()].some(key => key !== "id")) return null;
     // menu: false = the bookings include nothing booked from the menu (src/scheduler/context.js bookingInMenu); a snapshot
     // published before that field existed has none and keeps the Book now item.
-    return value.menu === false ? { bookingUrl: url.href, menu: false } : { bookingUrl: url.href };
+    // pages: the website's own pages that are about something guests book (addBookingBox).
+    const pages = (Array.isArray(value.pages) ? value.pages : []).filter((page) => typeof page === "string" && page.startsWith("/")).slice(0, 500);
+    return { bookingUrl: url.href, ...(value.menu === false ? { menu: false } : {}), ...(pages.length ? { pages } : {}) };
   } catch { return null; }
 }
 // The platform's own booking page, for a website that cannot draw the booking page into its own pages (no <main> on
@@ -237,6 +239,23 @@ export function applyBookingPlaces(response, snapshot) {
     .on("[data-ww-booking-request]", { element(element) {
       if (live) element.setAttribute("hidden", ""); else element.removeAttribute("hidden");
     } }).transform(response);
+}
+// A PAGE ABOUT ONE THING GUESTS BOOK (a room, a haircut, a class) shows its free dates and price right there. The bookings
+// snapshot names those pages (pages, from site_schedule_resources.page_path), and this writes an empty box at the end of
+// such a page with the small script that stands it where the page's Book button is and fills it (public/booking-box.js,
+// public/booking-site.css). Bookings off, or a page nothing names: the page as the website wrote it. A page in another
+// language is matched by its address after the language, and its booking page is that language's.
+export function addBookingBox(response, snapshot, { siteId, pathname, language = "en", languagePrefixes = [] }) {
+  if (typeof HTMLRewriter === "undefined" || !snapshot?.pages || response.status !== 200 || !resolvable(response)) return response;
+  const key = bookingPageKey(pathname);
+  const prefix = (languagePrefixes || []).find((code) => key === `/${code}` || key.startsWith(`/${code}/`)) || "";
+  const page = [key, ...(prefix ? [key.slice(prefix.length + 1) || "/"] : [])].find((candidate) => snapshot.pages.includes(candidate));
+  if (!page) return response;
+  const quoted = (text) => String(text).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  return new HTMLRewriter().on("body", { element(element) {
+    element.append(`<div class="ww-customer-account ww-booking ww-booking-box" data-ww-booking-box="${quoted(page)}" data-ww-booking-site="${quoted(siteId)}" data-ww-booking-page="${prefix ? `/${quoted(prefix)}` : ""}/_booking/" data-ww-lang="${quoted(bookingLanguage(prefix, language))}"></div>`
+      + '<script type="module" src="/_account/assets/booking-box.js"></script>', { html: true });
+  } }).transform(response);
 }
 // FORMS FROM OTHER SERVICES. A form shown in a frame (JotForm, Typeform, Google Forms ...) arrives in a page by many paths: the
 // copy, the builder, the editor, the assistant's embed library. Each draws the frame inside a wrapper, and a wrapper left as a
@@ -413,7 +432,10 @@ export const creditWords = (language) => CREDIT_WORDS[creditLanguage(language)] 
 const CREDIT_STYLE = "<style>.ww-credit{display:block;box-sizing:border-box;width:100%;max-width:none;grid-column:1/-1;clear:both;float:none;margin:0;"
   + "padding:.25rem 1rem;text-align:center;font-size:clamp(.8125rem,.875em,1rem);line-height:1.5}"
   + ".ww-credit a{display:inline-flex;align-items:center;min-height:44px;padding:0 .25rem;color:inherit;"
-  + "text-decoration:underline;text-underline-offset:.2em}</style>";
+  + "text-decoration:underline;text-underline-offset:.2em}"
+  // Its own ring, over a website's `a:focus{outline:none}`: no edit of the website reaches what the platform draws
+  // (Career Hunter's blog posts, Dec 24 2026).
+  + ".ww-credit a:focus-visible{outline:2px solid currentColor!important;outline-offset:2px}</style>";
 export function renderSiteCredit(language = "en", { styled = true } = {}) {
   return `${styled ? CREDIT_STYLE : ""}<p class="ww-credit" data-ww-credit><a href="${SITE_CREDIT_URL}" rel="nofollow">${creditWords(language)}</a></p>`;
 }
@@ -640,12 +662,16 @@ export function withSiteSecurityHeaders(response, context = {}) {
 // runtime tests and by hand-written Workers) and must not import; scripts/site-security-headers.test.mjs keeps the
 // two the same.
 export const INTERNAL_MEDIA_FOLDER = /^(?:meta|snapshots|blueprints|source|pages|sitemaps)\//i;
+// /media/<key> reads the same storage. There a copied website's stylesheets, fonts and PDFs are under source/<host>/, so
+// of source/ only a build's raw pages (source/<build id>/) are the platform's. The scaffold's serveMedia has the same rule.
+export const INTERNAL_MEDIA_FILE = /^(?:meta|snapshots|blueprints|sitemaps|source\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/./i;
 export function internalMediaRequest(request) {
   const path = new URL(request.url).pathname;
-  if (!path.startsWith("/images/")) return false;
+  const route = /^\/(?:images|media)\//.exec(path)?.[0];
+  if (!route) return false;
   try {
-    const key = decodeURIComponent(path.slice("/images/".length)).replace(/^\/+/, "");
-    return INTERNAL_MEDIA_FOLDER.test(key) || /(?:^|\/)\.\.(?:\/|$)/.test(key);
+    const key = decodeURIComponent(path.slice(route.length)).replace(/^\/+/, "");
+    return (route === "/images/" ? INTERNAL_MEDIA_FOLDER : INTERNAL_MEDIA_FILE).test(key) || /(?:^|\/)\.\.(?:\/|$)/.test(key);
   } catch { return true; }
 }
 
@@ -998,6 +1024,8 @@ export function withSiteContent(handler, options = {}) {
       try {
         // The pages' own Book buttons and request forms, as bookings are on or off right now.
         if (siteId && !asWritten) response = applyBookingPlaces(response, scheduler);
+        // The free dates and price of a service, on the page about it.
+        if (siteId && !asWritten && request.method === "GET") response = addBookingBox(response, scheduler, { siteId, pathname: new URL(request.url).pathname, language: options.language || "en", languagePrefixes: options.languagePrefixes || [] });
         if (!asWritten) response = addFormFrames(response);
         if (!asWritten) response = addCopiedLayouts(response);
         response = addSchedulerNav(response, scheduler);

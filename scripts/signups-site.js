@@ -93,8 +93,10 @@ export function renderSignupForm(settings, { language = "en", mainLanguage = tru
     + `<script src="${SIGNUP_SCRIPT_PATH}?v=${SIGNUPS_RENDER_VERSION}" defer data-ww-signup-script></script>`;
 }
 
-// Pages where a signup band does not belong: checkout, the cart and the customer's own account.
-const SKIP = /^\/(?:checkout|cart|account|orders|_ww|api)(?:\/|$)/;
+// Pages where a signup band does not belong, in any of the website's languages: checkout, the cart, booking and the
+// customer's own account. signup-forms-site.js keeps the same list and the join pages; a test holds the two alike. A sign-up
+// form's own page never comes here (site-content-worker.js answers it first), so /join/ here is a page of the website's own.
+const SKIP = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:checkout|cart|account|orders|_account|_booking|_ww|api)(?:\/|$)/;
 
 // The page with the form drawn just above the site's footer - the first <footer> that is not inside the page's own
 // content - or at the end of <body> when the site has none. A page whose content already holds a signup form is left

@@ -10,6 +10,7 @@
 // Shared by the platform (which publishes the snapshot) and every website's Worker (which draws from it).
 
 import { composeCollectionPage, pageAdditions } from "./collection-pages-site.js";
+import { stillOn } from "./collection-render.js";
 
 // 1: the page and its menu button. 2: the page's own search title and description (page.title, page.description),
 // so the menu's one word is not the title search results show. 3: a Get tickets link on an item that sells tickets
@@ -29,9 +30,10 @@ import { composeCollectionPage, pageAdditions } from "./collection-pages-site.js
 // 13: an event or a repeating event with no page of its own (own_page false, the snapshot's `line` and `withoutPage`):
 // its line on the list carries an id, and its kept address answers with a permanent redirect to that line.
 // 14: arriving at that line leaves room for a header pinned to the top of the window, as high as the website measured it.
+// 15: an all-day event is on through its own evening, by its own time zone (collection-render.js stillOn).
 // A website's Worker that answers with a lower x-ww-dated is brought up to date through the site runtime upgrade,
 // never through an edit.
-export const DATED_RENDER_VERSION = 14;
+export const DATED_RENDER_VERSION = 15;
 
 const escape = (text) => String(text ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const PATH = /^\/[a-z0-9]+(?:-[a-z0-9]+)*\/$/;
@@ -89,9 +91,6 @@ export function parseEventsSnapshot(text) {
 // Where an event's name links: the page the owner gave it, else its own page on the website, else (an event whose
 // only address is where its tickets are sold) that.
 export const eventHref = (event) => (event.url && event.url !== event.ticketsUrl ? event.url : event.path || event.url);
-
-// An all-day event runs to the end of its last day (endAt is that day itself).
-const stillOn = (event, now) => Date.parse(event.endAt || event.startAt) + (event.allDay ? 24 * 3600 * 1000 : 0) >= now;
 
 // The highlighted events (an event or series the owner marked featured), soonest first, at most six; a series counts
 // once, as its next date, and is linked to its own page. Only events still to come.
@@ -231,7 +230,7 @@ const WORDS = {
 export const SERIES_LIST_DATES = 3;
 
 // The page's content: upcoming items first, the recent past under a heading the reader can open, and the calendar
-// feed. Plain, semantic markup in the website's own fonts and colours; the list carries the platform's dated-items
+// feed while anything is coming. Plain, semantic markup in the website's own fonts and colours; the list carries the platform's dated-items
 // marks so the editor and the detector know it for what it is. comingUp: the highlighted events in a strip above the
 // list, for a website whose menu has nowhere to show them.
 export function renderDatedFragment(snapshot, { language = "en", now = Date.now(), comingUp = false } = {}) {
@@ -302,7 +301,7 @@ export function renderDatedFragment(snapshot, { language = "en", now = Date.now(
   const before = past.length ? `<details class="ww-dated-past"><summary>${escape(words.past)}</summary><ul class="ww-dated-list">${past.map(item).join("")}</ul></details>` : "";
   const body = `<section class="ww-dated" data-ww-event-list data-ww-events-src="/api/events" data-ww-dated-page>`
     + `<header class="ww-collection-head"><h1>${escape(page.label)}</h1></header>` + strip + listed + before
-    + `<p class="ww-dated-feed"><a href="${escape(snapshot.calendarUrl)}">${escape(words.feed)}</a></p></section>`;
+    + `${shown.length ? `<p class="ww-dated-feed"><a href="${escape(snapshot.calendarUrl)}">${escape(words.feed)}</a></p>` : ""}</section>`;
   // An owner's crop of a picture, as rules of the page's own: a website's pages take no style attributes.
   const cropRules = crops.map((crop, index) => `.ww-dated-crop-${index + 1} img{object-position:${Math.max(0, Math.min(100, crop.x))}% ${Math.max(0, Math.min(100, crop.y))}%}`).join("");
   return { head: cropRules ? STYLE.replace("</style>", `${cropRules}</style>`) : STYLE, body };

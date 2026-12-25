@@ -31,8 +31,9 @@ export const TEASER_SIDES = Object.freeze(["right", "left"]);
 const PLATFORM_ORIGINS = ["https://jaybirddigital.com", "https://dev.jaybirddigital.com", "https://wheelerswebsites-staging.jaybirddigital.workers.dev"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
-// Pages a drawn form or a pop-up does not belong on: buying, the customer's own account, the join pages themselves.
-const SKIP = /^\/(?:checkout|cart|account|orders|_account|_booking|_ww|api|join)(?:\/|$)/;
+// Pages a drawn form or a pop-up does not belong on, in any of the website's languages: buying, booking, the customer's own
+// account, the join pages themselves. signups-site.js keeps the same list without the last; a test holds the two alike.
+const SKIP = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:checkout|cart|account|orders|_account|_booking|_ww|api|join)(?:\/|$)/;
 
 const line = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const escape = (text) => String(text ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[char]);
@@ -269,7 +270,7 @@ export async function serveJoinPage(request, snapshot, { shell, formCheck = "", 
   }
   const look = pageButtonClass(await home.clone().text());
   const composed = composeCollectionPage(home, {
-    head: `<meta name="robots" content="noindex">${SIGNUP_FORMS_STYLE}`, body: renderJoinBlock(form, "page", { ...options, look }) + script()
+    head: `<meta name="robots" content="noindex">${SIGNUP_FORMS_STYLE}`, body: renderJoinBlock(form, "page", { ...options, look }) + script(), plainHeader: true
   }, { title: form.heading, summary: form.intro || form.promise, origin: url.origin, canonical: `${url.origin}${JOIN_PREFIX}${form.slug}/`, keepMain: true });
   composed.headers.set("x-robots-tag", "noindex");
   return request.method === "HEAD" ? new Response(null, composed) : composed;
@@ -305,7 +306,7 @@ export async function serveJoinConfirm(request, { siteId, platformOrigin, shell,
     ? answer.body.replace(/<button type="submit">/g, `<button type="submit" class="${escape(look)}">`).replace(/<a class="button"/g, `<a class="${escape(look)}"`)
     : answer.body}</div></section>`;
   if (!home) return new Response(request.method === "HEAD" ? null : plainPage(answer.title, body, language), { status, headers: html(privately) });
-  const composed = composeCollectionPage(home, { head: `<meta name="robots" content="noindex,nofollow">${SIGNUP_FORMS_STYLE}`, body },
+  const composed = composeCollectionPage(home, { head: `<meta name="robots" content="noindex,nofollow">${SIGNUP_FORMS_STYLE}`, body, plainHeader: true },
     { title: answer.title, origin: url.origin, canonical: `${url.origin}${JOIN_CONFIRM_PATH}`, keepMain: true });
   const headers = new Headers(composed.headers);
   for (const [key, value] of Object.entries(privately)) headers.set(key, value);

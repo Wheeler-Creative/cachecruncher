@@ -15,10 +15,10 @@
 
 // 1: the button, the box and its two calls. 3: answers show without a reload. 4: a notification of the answer on the
 // visitor's device (/_ww/messages/sw.js). 5: automatic replies. 6: what was typed while a message was going stays, and
-// a translated answer says so.
+// a translated answer says so. 7: a conversation of 100 lines or more still shows new ones.
 import { SITE_HIDE_SOURCE } from "./site-hide.js";
 import { passSourceOf } from "./lead-source-site.js";
-export const MESSAGES_RENDER_VERSION = 6;
+export const MESSAGES_RENDER_VERSION = 7;
 export const MESSAGES_SCRIPT_PATH = "/_ww/messages.js";
 export const MESSAGES_API_PREFIX = "/_ww/messages/";
 export const MESSAGES_WORKER_PATH = "/_ww/messages/sw.js";
@@ -279,9 +279,11 @@ export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {${SITE_HIDE_SOUR
     to.appendChild(change);
     wwHide(to, false); wwHide(who, true);
   }
-  var shown = 0;
+  // What the box shows now. The count alone says nothing once a conversation is as long as the platform sends (100).
+  var shown = "";
   function draw(messages) {
-    if (!messages || messages.length === shown && shown) return;
+    var lines = messages ? JSON.stringify(messages) : shown;
+    if (lines === shown) return;
     log.textContent = "";
     for (var i = 0; i < messages.length; i++) {
       var m = messages[i], mine = m.author === "visitor", auto = m.author === "ai";
@@ -301,7 +303,7 @@ export const MESSAGES_RUNTIME_SOURCE = String.raw`(function () {${SITE_HIDE_SOUR
       if (links) item.appendChild(links);
       log.appendChild(item);
     }
-    shown = messages.length;
+    shown = lines;
     body.scrollTop = body.scrollHeight;
   }
   function sourceLinks(sources) {

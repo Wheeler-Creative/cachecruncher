@@ -70,6 +70,10 @@ export async function scanPage(page, { tags = WCAG_21_AA_TAGS, scriptPath, defer
       // Riverwalk, staging, Dec 2 2026: fourteen of a repair's colour rules were written that way, published, and
       // changed nothing.
       const IDENTIFIED = "[id]:not([id='']),[data-ww-block]";
+      // A block's name is written as it is: between quotes only a quote or a backslash needs escaping. CSS.escape also
+      // turns a first digit into a code ("\\32 019-08-header-1"), and the writer takes no selector with a backslash, so
+      // a page whose address starts with a number was never repaired (a law firm's /2019/08/, staging, Dec 24 2026).
+      const blockPlace = (block) => `[data-ww-block="${/["\\\n]/.test(block) ? CSS.escape(block) : block}"]`;
       // axe's shortest unique selector can be a bare element or one class; anchor it to the nearest identified ancestor.
       const scoped = (target) => {
         if (/#/.test(target) || (/[.[]/.test(target) && /[\s>+~]/.test(target))) return "";
@@ -78,7 +82,7 @@ export async function scanPage(page, { tags = WCAG_21_AA_TAGS, scriptPath, defer
           if (!anchor) return "";
           const block = anchor.getAttribute("data-ww-block");
           if (!block && !anchor.id.trim()) return "";
-          return `${block ? `[data-ww-block="${CSS.escape(block)}"]` : `#${CSS.escape(anchor.id)}`} ${target}`;
+          return `${block ? blockPlace(block) : `#${CSS.escape(anchor.id)}`} ${target}`;
         } catch {
           return "";
         }
@@ -148,7 +152,7 @@ export async function scanPage(page, { tags = WCAG_21_AA_TAGS, scriptPath, defer
           if (!anchor) return { selector: "", shared: true };
           const block = anchor.getAttribute("data-ww-block");
           if (!block && !anchor.id.trim()) return { selector: "", shared: true };
-          const place = block ? `[data-ww-block="${CSS.escape(block)}"]` : `#${CSS.escape(anchor.id)}`;
+          const place = block ? blockPlace(block) : `#${CSS.escape(anchor.id)}`;
           const selector = `${place}${anchor === holder ? "" : " "}.${generated}`;
           if (!recoloursOnlyFailing(selector, anchor)) return { selector: "", shared: true };
           return { selector, shared: false };

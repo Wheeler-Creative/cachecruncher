@@ -365,8 +365,9 @@ export const MAX_PAYLOAD_BYTES = 16 * 1024;
 // A form copied from the source site with its own questions (scripts/migration/source-form-lib.mjs). Its questions are
 // not the visitor's: the website reads them from its own deployed page, where the build wrote them, and passes them in
 // (readFormQuestions). A visitor can answer them and nothing else. These bound what a page can declare and what an
-// answer can be, so one form cannot turn the endpoint into an unbounded payload sink either.
-export const FORM_QUESTION_LIMITS = Object.freeze({ questions: 80, label: 600, options: 40, option: 400, answer: 500, longAnswer: 3000 });
+// answer can be, so one form cannot turn the endpoint into an unbounded payload sink either. 300 choices hold the
+// longest ordinary lists (the 50 states, about 250 countries).
+export const FORM_QUESTION_LIMITS = Object.freeze({ questions: 80, label: 600, options: 300, option: 400, answer: 500, longAnswer: 3000 });
 const FORM_QUESTION_KINDS = new Set(["text", "textarea", "number", "date", "time", "select", "radio", "checkbox", "email", "phone"]);
 const FORM_CORE_FIELDS = Object.freeze({ name: ["name", "last_name"], email: ["email"], phone: ["phone"],
   address: ["address_line_1", "address_line_2", "address_city", "address_region", "address_postal"] });

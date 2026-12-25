@@ -210,13 +210,13 @@ var init_preprocessor = __esm({
         return this.droppedBufferSize + this.codePointStart;
       }
       getError(code, cpOffset) {
-        const { line, col, offset: offset2 } = this;
+        const { line: line2, col, offset: offset2 } = this;
         const startCol = col + cpOffset;
         const startOffset = offset2 + cpOffset;
         return {
           code,
-          startLine: line,
-          endLine: line,
+          startLine: line2,
+          endLine: line2,
           startCol,
           endCol: startCol,
           startOffset,
@@ -1768,20 +1768,20 @@ var init_tokenizer = __esm({
       getCharacterTokenEndLocation(location) {
         const endOffset = this.getCharacterTokenEndOffset();
         const html = this.preprocessor.html.slice(location.startOffset - this.preprocessor.droppedBufferSize, endOffset - this.preprocessor.droppedBufferSize);
-        let line = location.startLine;
+        let line2 = location.startLine;
         let lastLineBreak = -1;
         for (let i2 = html.indexOf("\n"); i2 !== -1; i2 = html.indexOf("\n", i2 + 1)) {
-          line++;
+          line2++;
           lastLineBreak = i2;
         }
         for (let i2 = html.indexOf("\r"); i2 !== -1; i2 = html.indexOf("\r", i2 + 1)) {
           if (html.charCodeAt(i2 + 1) !== CODE_POINTS.LINE_FEED) {
-            line++;
+            line2++;
             lastLineBreak = Math.max(lastLineBreak, i2);
           }
         }
         return {
-          startLine: line,
+          startLine: line2,
           startCol: lastLineBreak === -1 ? location.startCol + html.length : html.length - lastLineBreak,
           startOffset: endOffset,
           endLine: -1,
@@ -9492,11 +9492,23 @@ var CHROME_VOCABULARY = [
   { en: "All rights reserved.", tr: "T\xFCm haklar\u0131 sakl\u0131d\u0131r.", de: "Alle Rechte vorbehalten.", fr: "Tous droits r\xE9serv\xE9s.", es: "Todos los derechos reservados." }
 ];
 var tokens = (text) => new Set(String(text || "").toLocaleLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").match(/[\p{L}\p{N}]{2,}/gu) || []);
+function shownPhone(text) {
+  const value = clean(text).replace(/\(0\)/g, "");
+  const digits2 = value.replace(/\D/g, "");
+  return /^\+?[\d\s().-]+$/.test(value) && digits2.length >= 7 && digits2.length <= 15 ? `${value.startsWith("+") ? "+" : ""}${digits2}` : "";
+}
+function pointAtShown(anchor, shown) {
+  const href = String(anchor.attr("href") || "");
+  const phone = /^tel:/i.test(href) && shownPhone(shown);
+  if (phone && !href.replace(/\D/g, "").endsWith(phone.replace(/\D/g, "").replace(/^0+/, ""))) anchor.attr("href", `tel:${phone}`);
+  if (/^mailto:/i.test(href) && /^[^\s@]+@[^\s@]+$/.test(shown)) anchor.attr("href", href.replace(/^mailto:[^?]*/i, () => `mailto:${shown}`));
+}
 function chromeTranslator(labels, primary, language) {
   const vocabulary = new Map(CHROME_VOCABULARY.filter((entry) => entry[primary] && entry[language]).map((entry) => [entry[primary].toLocaleLowerCase(), entry[language]]));
   const sources = Object.keys(labels).map((key) => ({ key, words: tokens(key) })).filter((entry) => entry.words.size >= 3);
   const single = (text) => {
     if (labels[text]) return labels[text];
+    if (shownPhone(text)) return "";
     const word = vocabulary.get(text.toLocaleLowerCase());
     if (word) return word;
     if (/^©\s*\d{4}\s+[^.]{1,60}\.?$/.test(text)) return text;
@@ -9547,6 +9559,7 @@ function localizeChrome(html, language, variants, { untranslated = [] } = {}) {
     }
     const [, lead, colon, trail] = node.data.match(/^(\s*)[\s\S]*?(\s*[:：])?(\s*)$/);
     node.data = `${lead}${localized}${colon || ""}${trail}`;
+    pointAtShown($2(node.parent).closest("a[href]"), localized);
   }
   const phrases = Object.keys(labels).filter((label) => label.length > 2).sort((a, b) => b.length - a.length);
   const localizePhrase = (value) => {
@@ -9877,7 +9890,8 @@ function normalizeSeo(raw) {
   const facebook = FACEBOOK_TOKEN.test(String(raw.facebook ?? "").trim().toLowerCase()) ? String(raw.facebook).trim().toLowerCase() : "";
   const sameAs = normalizeSameAs(raw.sameAs);
   const sameAsAt = sameAs.length && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(String(raw.sameAsAt ?? "")) ? String(raw.sameAsAt) : "";
-  if (!googleMeta.length && !googleFile.length && !bing && !ga4 && !gtm && !pinterest && !facebook && !sameAs.length) return null;
+  const locations = normalizeLocations(raw.locations);
+  if (!googleMeta.length && !googleFile.length && !bing && !ga4 && !gtm && !pinterest && !facebook && !sameAs.length && !locations.length) return null;
   return {
     ...googleMeta.length ? { googleMeta } : {},
     ...googleFile.length ? { googleFile } : {},
@@ -9887,7 +9901,8 @@ function normalizeSeo(raw) {
     ...pinterest ? { pinterest } : {},
     ...facebook ? { facebook } : {},
     ...sameAs.length ? { sameAs } : {},
-    ...sameAsAt ? { sameAsAt } : {}
+    ...sameAsAt ? { sameAsAt } : {},
+    ...locations.length ? { locations } : {}
   };
 }
 var MAX_SAME_AS = 12;
@@ -9919,6 +9934,52 @@ function normalizeSameAs(list2) {
   }
   return kept;
 }
+var MAX_LOCATIONS = 25;
+var WEEKDAYS = Object.freeze(["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]);
+var CLOCK = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+var line = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+var ORDINALS = Object.freeze(["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]);
+var normalizeOpenHours = (rows) => (Array.isArray(rows) ? rows : []).filter((row) => Number.isInteger(row?.day) && row.day >= 0 && row.day <= 6 && CLOCK.test(row.start) && CLOCK.test(row.end) && row.start !== row.end).map(({ day, start, end }) => ({ day, start, end })).sort((a, b) => a.day - b.day || a.start.localeCompare(b.start)).slice(0, 28);
+function normalizeLocations(list2) {
+  return (Array.isArray(list2) ? list2 : []).slice(0, MAX_LOCATIONS).map((item) => {
+    const hours = normalizeOpenHours(item?.hours);
+    const url = String(item?.google ?? "").trim();
+    const parts = { street: line(item?.street, 240), city: line(item?.city, 80), region: line(item?.region, 80), postal: line(item?.postal, 15), country: /^[A-Z]{2}$/.test(item?.country) ? item.country : "" };
+    return {
+      id: /^[a-z0-9-]{1,40}$/.test(String(item?.id ?? "")) ? String(item.id) : "",
+      name: line(item?.name, 120),
+      ...Object.fromEntries(Object.entries(parts).filter(([, value]) => value)),
+      ...line(item?.telephone, 40) ? { telephone: line(item.telephone, 40) } : {},
+      ...hours.length ? { hours } : {},
+      .../^https:\/\//i.test(url) && sameAsKey(url) ? { google: url.slice(0, 500) } : {}
+    };
+  }).filter((item) => item.id && item.name && item.street);
+}
+var ADDRESS_KINDS = /* @__PURE__ */ new Set(["phone", "email", "url"]);
+var MAX_WAS = 20;
+var TRACKING = /^(?:utm_.*|fbclid|gclid|igsh|igshid|si|ref|mibextid)$/i;
+function contactAddress(kind, raw) {
+  const text = String(raw ?? "").trim();
+  if (kind === "phone") {
+    const bare = digits(text.replace(/\(0\)/, "")).replace(/^1(?=\d{10}$)|^0+/, "");
+    return bare.length >= 3 ? bare : "";
+  }
+  if (kind === "email") {
+    const address = normalizeEmail(text).split("?")[0].toLowerCase();
+    return address.includes("@") ? address : "";
+  }
+  const key = kind === "url" ? sameAsKey(text) : "";
+  if (!key) return "";
+  const query = [...new URL(text).searchParams].filter(([name]) => !TRACKING.test(name)).map((pair) => pair.join("=")).sort().join("&");
+  return `${key.split("?")[0]}${query ? `?${query}` : ""}`;
+}
+function sameAddress(kind, one, other) {
+  const [short, long] = [contactAddress(kind, one), contactAddress(kind, other)].sort((a, b) => a.length - b.length);
+  return Boolean(short) && (short === long || kind === "phone" && short.length >= 7 && long.endsWith(short));
+}
+function replacesLink({ was }, kind, href) {
+  return !was?.length || !ADDRESS_KINDS.has(kind) || !contactAddress(kind, href) || was.some((address) => sameAddress(kind, address, href));
+}
 var ALT_MAX = 300;
 function normalizeAlt(raw) {
   return typeof raw === "string" ? raw.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, ALT_MAX) : "";
@@ -9947,7 +10008,9 @@ function parseContent(text) {
       values[id2] = { value: "", kind, clear: true, ...link ? { link } : {} };
       continue;
     }
+    const was = ADDRESS_KINDS.has(kind) && Array.isArray(entry.was) ? entry.was.map((address) => String(address ?? "").trim()).filter((address) => contactAddress(kind, address)).slice(0, MAX_WAS) : null;
     if (!value) {
+      if (was) values[id2] = { value: "", kind, was };
       const alt2 = kind === "image" ? normalizeAlt(entry?.alt) : "";
       if (link && (kind === "text" || kind === "multiline" || kind === "image") || alt2) {
         values[id2] = { value: "", kind, ...alt2 ? { alt: alt2 } : {}, ...link ? { link } : {} };
@@ -9957,7 +10020,7 @@ function parseContent(text) {
     if (FILE_KINDS.has(kind) && (value.includes("/") || value.includes(".."))) continue;
     const crop = kind === "image" ? normalizeCrop(entry?.crop) : null;
     const alt = kind === "image" ? normalizeAlt(entry?.alt) : "";
-    values[id2] = kind ? { value, kind, ...crop ? { crop } : {}, ...alt ? { alt } : {}, ...link ? { link } : {} } : { value };
+    values[id2] = kind ? { value, kind, ...crop ? { crop } : {}, ...alt ? { alt } : {}, ...link ? { link } : {}, ...was?.length ? { was } : {} } : { value };
   }
   const seo = normalizeSeo(parsed.seo);
   const translations = normalizeTranslations(parsed.translations);
@@ -10227,6 +10290,7 @@ var TRANSLATABLE_ATTRIBUTES = ["alt", "title", "aria-label", "aria-description",
 var SUBMIT_INPUT_TYPES = /* @__PURE__ */ new Set(["submit", "button", "reset"]);
 var WHITESPACE = /[ \t\r\n\f]+/g;
 var TAG_TOKEN = /<(\/?)(\d+)(\/?)>/g;
+var VALUE_TOKEN = /WWEXPR[A-Z]{2}TOKEN/g;
 var DEFAULT_LIMITS = { title: 60, description: 160 };
 var hasLetters = (text) => /\p{L}/u.test(text);
 var escapeText = (text) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -10321,11 +10385,11 @@ function scanDocument($2, { limits = DEFAULT_LIMITS } = {}) {
     if (role(node) === "skip" || ancestorOptsOut($2, node)) return;
     for (const name of TRANSLATABLE_ATTRIBUTES) {
       const value = collapse(node.attribs?.[name] || "").trim();
-      if (value) add({ kind: `attr:${name}`, in: node.name, text: escapeText(value), replace: (next) => $2(node).attr(name, unescapeText(next)) });
+      if (value) add({ kind: `attr:${name}`, in: node.name, text: escapeText(value), attribute: { node, name }, replace: (next) => $2(node).attr(name, unescapeText(next)) });
     }
     if (node.name === "input" && SUBMIT_INPUT_TYPES.has(String(node.attribs?.type || "").toLowerCase())) {
       const value = collapse(node.attribs?.value || "").trim();
-      if (value) add({ kind: "attr:value", in: "input", text: escapeText(value), replace: (next) => $2(node).attr("value", unescapeText(next)) });
+      if (value) add({ kind: "attr:value", in: "input", text: escapeText(value), attribute: { node, name: "value" }, replace: (next) => $2(node).attr("value", unescapeText(next)) });
     }
   });
   $2("script[type='application/ld+json']").each((_, node) => {
@@ -10425,7 +10489,7 @@ function collectRun($2, parent, run, items, visit) {
     for (const node of nodes.slice(1)) $2(node).remove();
   };
   const inTag = parent.name === "body" ? "body" : parent.name;
-  items.push({ kind: "text", in: inTag, text, id: segmentId(text, "text"), replace });
+  items.push({ kind: "text", in: inTag, text, id: segmentId(text, "text"), nodes, slots, replace });
 }
 function buildNodes($2, translation, slots) {
   const problems = tagProblems(slots.map((slot, index) => slot.kind === "atomic" ? `<${index + 1}/>` : `<${index + 1}></${index + 1}>`).join(""), translation);
@@ -10547,6 +10611,61 @@ function localizeDocument(html, { catalog, source = "en", target, origin = "", r
   const out = $2.html().replace(/^<!DOCTYPE html>(?!\n)/i, "<!doctype html>\n");
   return { html: out, translated, untranslated, total: items.length };
 }
+function asWritten(nodes, html, start, end) {
+  for (const node of nodes) {
+    const at2 = node.sourceCodeLocation;
+    if (at2?.startOffset !== start) return false;
+    if (node.type === "text" && /[<>]/.test(html.slice(start, at2.endOffset))) return false;
+    if (role(node) === "inline" && !(at2.startTag && at2.endTag && asWritten(node.children, html, at2.startTag.endOffset, at2.endTag.startOffset))) return false;
+    start = at2.endOffset;
+  }
+  return start === end;
+}
+function localizeMarkup(html, { catalog, origin = "", routeMap = /* @__PURE__ */ new Map() } = {}) {
+  const $2 = load2(html, { sourceCodeLocationInfo: true });
+  let edits = [];
+  const inside2 = (start, end) => (edit) => edit.start >= start && edit.end <= end;
+  const written = (start, end) => edits.filter(inside2(start, end)).sort((a, b) => b.start - a.start).reduce((text, edit) => text.slice(0, edit.start - start) + edit.text + text.slice(edit.end - start), html.slice(start, end));
+  const values = (text) => (text.match(VALUE_TOKEN) || []).join();
+  const change = (start, end, text) => {
+    if (values(text) !== values(html.slice(start, end))) return false;
+    edits = [...edits.filter((edit) => !inside2(start, end)(edit)), { start, end, text }];
+    return true;
+  };
+  const setAttribute = ({ node, name }, value) => {
+    const at2 = node.sourceCodeLocation?.attrs?.[name];
+    return Boolean(at2) && change(at2.startOffset, at2.endOffset, `${name}="${escapeAttribute(value)}"`);
+  };
+  const setWords = ({ nodes, slots, text }, translation) => {
+    const start = nodes[0].sourceCodeLocation?.startOffset, end = nodes.at(-1).sourceCodeLocation?.endOffset;
+    if (!asWritten(nodes, html, start, end) || tagProblems(text, translation).length) return false;
+    const words2 = tokenize(translation).map((part) => {
+      if (part.type === "text") return part.value;
+      const at2 = slots[part.number - 1].node.sourceCodeLocation;
+      const tag = part.type === "open" ? at2.startTag : part.type === "close" ? at2.endTag : at2;
+      return written(tag.startOffset, tag.endOffset);
+    }).join("");
+    const original = html.slice(start, end);
+    return change(start, end, original.match(/^\s*/)[0] + words2 + original.match(/\s*$/)[0]);
+  };
+  $2("a[href]").each((_, node) => {
+    const next = rewriteHref($2(node).attr("href"), { routeMap, origin });
+    if (next) setAttribute({ node, name: "href" }, next);
+  });
+  const untranslated = [];
+  for (const item of scanDocument($2)) {
+    if (!hasLetters(item.text.replace(TAG_TOKEN, "").replace(VALUE_TOKEN, ""))) continue;
+    const entry = catalog.segments[item.id];
+    if (!entry?.t || entry.s !== item.text) {
+      untranslated.push({ id: item.id, text: item.text, reason: "no translation" });
+      continue;
+    }
+    if (entry.t === item.text) continue;
+    const placed = item.attribute ? setAttribute(item.attribute, unescapeText(entry.t)) : Boolean(item.nodes) && setWords(item, entry.t);
+    if (!placed) untranslated.push({ id: item.id, text: item.text, placed: false, reason: "its place in the script could not be found" });
+  }
+  return { html: written(0, html.length), untranslated };
+}
 var ALTERNATES_START = "<!-- ww-hreflang -->";
 var ALTERNATES_END = "<!-- /ww-hreflang -->";
 var escapeAttribute = (value) => String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;");
@@ -10569,7 +10688,7 @@ function annotateLanguageLinks(html, { alternates = [], switcher = [] } = {}) {
   if (alternates.length) {
     const close = $2("head").get(0)?.sourceCodeLocation?.endTag?.startOffset;
     if (close !== void 0) {
-      const block = [ALTERNATES_START, ...alternates.map((alt) => `<link rel="alternate" hreflang="${escapeAttribute(alt.hreflang)}" href="${escapeAttribute(alt.href)}" />`), ALTERNATES_END].map((line) => `    ${line}`).join("\n");
+      const block = [ALTERNATES_START, ...alternates.map((alt) => `<link rel="alternate" hreflang="${escapeAttribute(alt.hreflang)}" href="${escapeAttribute(alt.href)}" />`), ALTERNATES_END].map((line2) => `    ${line2}`).join("\n");
       const lineStart = text.lastIndexOf("\n", close - 1) + 1;
       if (!text.slice(lineStart, close).trim()) edits.push({ at: lineStart, insert: `${block}
 ` });
@@ -10836,8 +10955,8 @@ function codePointToString(code) {
   return String.fromCharCode((code >> 10) + 55296, (code & 1023) + 56320);
 }
 var loneSurrogate = /(?:[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF])/;
-var Position = function Position2(line, col) {
-  this.line = line;
+var Position = function Position2(line2, col) {
+  this.line = line2;
   this.column = col;
 };
 Position.prototype.offset = function offset(n) {
@@ -10851,12 +10970,12 @@ var SourceLocation = function SourceLocation2(p, start, end) {
   }
 };
 function getLineInfo(input, offset2) {
-  for (var line = 1, cur = 0; ; ) {
+  for (var line2 = 1, cur = 0; ; ) {
     var nextBreak = nextLineBreak(input, cur, offset2);
     if (nextBreak < 0) {
-      return new Position(line, offset2 - cur);
+      return new Position(line2, offset2 - cur);
     }
-    ++line;
+    ++line2;
     cur = nextBreak;
   }
 }
@@ -16298,8 +16417,15 @@ function parse3(input, options) {
 import { load as load3 } from "cheerio";
 var escape = (text) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 var token = (index) => `WWEXPR${String.fromCharCode(65 + Math.floor(index / 26))}${String.fromCharCode(65 + index % 26)}TOKEN`;
-var tokens2 = (text) => text.match(/WWEXPR[A-Z]+TOKEN/g) || [];
+var tokens2 = (text) => text.match(VALUE_TOKEN) || [];
+var TAG_END = /^(?:[^<>]*(?:["'\/]|TOKEN))?>/;
 var propertyName = (node) => node?.name || node?.value;
+function markupDocument(value) {
+  const lead = value.match(TAG_END)?.[0] || "";
+  const first = value.slice(lead.length).replace(VALUE_TOKEN, "").match(/^(?:\s|<\/[^>]*>)*<(tr|t[dh]|tbody|thead|tfoot|caption|colgroup)[\s>]/i)?.[1].toLowerCase();
+  const open = `<div data-ww-script-text>${first ? `<table>${first === "tr" ? "<tbody>" : /^t[dh]$/.test(first) ? "<tbody><tr>" : ""}` : ""}`;
+  return { document: open + " ".repeat(lead.length) + value.slice(lead.length), lead, at: open.length + lead.length };
+}
 function scriptDisplayStrings(source) {
   const tree = parse3(source, { ecmaVersion: "latest", sourceType: "module" });
   const entries = [];
@@ -16320,11 +16446,11 @@ function scriptDisplayStrings(source) {
       const nearestCall = [...ancestors].reverse().find((item) => item.type === "CallExpression");
       const callName = propertyName(nearestCall?.callee?.property) || nearestCall?.callee?.name || "";
       const forbidden = parent?.directive || nearestCall?.callee?.object?.name === "console" || callName === "set" && nearestCall.arguments[0]?.value !== "message" || /^(?:addEventListener|removeEventListener|querySelector|querySelectorAll|getElementById|getElementsByClassName|getElementsByTagName|getElementsByName|closest|matches|createElement|getAttribute|hasAttribute|removeAttribute|toLocaleDateString|toLocaleString)$/.test(callName) || parent?.type === "BinaryExpression" && ["===", "!==", "==", "!="].includes(parent.operator) || parent?.type === "Property" && parent.key === node || parent?.type === "MemberExpression" && parent.property === node || parent?.type === "ImportDeclaration" || parent?.type === "SwitchCase" && parent.test === node;
-      const human = /\p{L}/u.test(value.replace(/WWEXPR[A-Z]+TOKEN/g, "")) && (/<[a-z][a-z0-9-]*[\s>]/i.test(value) || displayContext);
+      const human = /\p{L}/u.test(value.replace(VALUE_TOKEN, "").replace(TAG_END, "").replace(/<\/[^>]*>/g, "")) && (/<[a-z][a-z0-9-]*[\s>]/i.test(value) || displayContext);
       const code = /^(?:[#.]|\/?(?:api|images)\/|https?:|sms:)/.test(value.trim()) || /(?:font-family|\{[^}]*:|^[\w-]+:\/)/.test(value) || /^[\w.-]+\.(?:png|jpe?g|js|webp)$/.test(value);
       if (human && !styling && !forbidden && !code) {
         const html = /<[a-z][a-z0-9-]*[\s>]/i.test(value);
-        entries.push({ node, value, html, document: html ? `<div data-ww-script-text>${value}</div>` : `<p data-ww-script-text>${escape(value)}</p>` });
+        entries.push({ node, value, html, ...html ? markupDocument(value) : { document: `<p data-ww-script-text>${escape(value)}</p>` } });
       }
     }
     for (const [key, child] of Object.entries(node)) {
@@ -16378,14 +16504,14 @@ async function referencedLanguageScripts(site, pages2) {
 function localizeScript(script, options) {
   const patches = (script.imports || []).map((item) => ({ start: item.start, end: item.end, text: JSON.stringify(`/${options.scriptFiles?.has(item.path) ? localizedScriptPath(options.target, item.path) : item.path}${item.suffix}`) })), missing = [];
   for (const entry of script.entries) {
-    const result = localizeDocument(entry.document, options);
+    const result = entry.html ? localizeMarkup(entry.document, options) : localizeDocument(entry.document, options);
     missing.push(...result.untranslated.map((gap) => ({ file: script.file, ...gap })));
-    const $2 = load3(result.html), root = $2("[data-ww-script-text]").first();
-    const value = entry.html ? root.html() : root.text();
+    const value = entry.html ? entry.lead + result.html.slice(entry.at) : load3(result.html)("[data-ww-script-text]").first().text();
+    if (entry.html && value === entry.value) continue;
     if (JSON.stringify(tokens2(value)) !== JSON.stringify(tokens2(entry.value))) throw Error(`Translation changed dynamic expressions in ${script.file}`);
     if (entry.node.type === "Literal") patches.push({ start: entry.node.start, end: entry.node.end, text: JSON.stringify(value) });
     else {
-      const parts = value.split(/WWEXPR[A-Z]+TOKEN/g);
+      const parts = value.split(VALUE_TOKEN);
       entry.node.quasis.forEach((quasi, index) => patches.push({
         start: quasi.start,
         end: quasi.end,
@@ -16545,7 +16671,7 @@ async function languageBuild(site, rendered, { strict = false, strictLanguages =
       outputs.set(language === source ? file : localizedFile(file, language), html);
     }
   }
-  const requiredWarnings = strictLanguages ? warnings.filter((warning) => strictLanguages.includes(warning.language)) : warnings;
+  const requiredWarnings = warnings.filter((warning) => warning.placed !== false && (!strictLanguages || strictLanguages.includes(warning.language)));
   if (strict && requiredWarnings.length) throw Error(`Translation incomplete: ${requiredWarnings.length} text segments need attention`);
   return {
     pages: [...outputs],
@@ -16590,10 +16716,13 @@ function ownerLanguageSource(html, content) {
   $2("[data-ww-edit]").each((_, element) => {
     const node = $2(element), stored = values[node.attr("data-ww-edit")];
     const kind = node.attr("data-ww-kind"), part = node.attr("data-ww-part") || "text";
-    if (!stored || kind === "image" || !KINDS[kind]) return;
+    if (!stored || !stored.value && !stored.clear || kind === "image" || !KINDS[kind]) return;
+    if (!holdsAddress(kind, stored.value)) return;
+    const href = node.attr("href");
+    if (href !== void 0 ? !replacesLink(stored, kind, href) : stored.was?.length && !stored.was.some((address) => sameAddress(kind, address, node.text()))) return;
     const rendered = KINDS[kind].render(stored.value) || {};
     if (["link", "both"].includes(part) && rendered.href && node.attr("href") !== void 0) node.attr("href", rendered.href);
-    if (rendered.text !== void 0 && part !== "link") node.text(rendered.text);
+    if (part !== "link" && typeof rendered.text === "string" && (rendered.text || stored.clear)) node.text(rendered.text);
   });
   return $2.html();
 }
@@ -17064,7 +17193,7 @@ function formattedWords(node) {
     marked = true;
   }
   if (!marked) return null;
-  return out.split("\n").map((line) => line.replace(/\s+/g, " ").trim()).join("\n").trim() || null;
+  return out.split("\n").map((line2) => line2.replace(/\s+/g, " ").trim()).join("\n").trim() || null;
 }
 function libraryPictureName(path5) {
   const match = /^\/(?:images|media)\/([^/?#]+)(?:[?#].*)?$/.exec(String(path5 || "").trim());
@@ -17214,7 +17343,7 @@ var ROLE_NAMES = {
   label: "Label",
   cell: "Table text"
 };
-var COMMERCE_REGIONS = '[data-ww-behavior~="commerce-store"], [data-ww-product-list], [data-ww-product-category], .ww-store-grid, .ww-store-card, .ww-product-section, .ww-store-announcements, [data-ww-shop-collection-menu]';
+var COMMERCE_REGIONS = '[data-ww-collection-description], [data-ww-behavior~="commerce-store"], [data-ww-product-list], [data-ww-product-category], .ww-store-grid, .ww-store-card, .ww-product-section, .ww-store-announcements, [data-ww-shop-collection-menu]';
 var CONTACT_GROUP = "Contact details";
 var BUTTON_LINK_CLASS = /(?:^|[\s_-])(?:btn|button|cta)(?:$|[\s_-])|wixui-button|sqs-block-button|elementor-button|wp-block-button|uk-button|mdc-button/i;
 function buttonLike($2, node) {
@@ -17277,6 +17406,33 @@ function slotShape(element, styles) {
     }
   }
   return "";
+}
+function nameOtherAddresses($2, proposed) {
+  const used = /* @__PURE__ */ new Set([...$2(`[${EDIT_ATTRIBUTE}]`).toArray().map((node) => node.attribs[EDIT_ATTRIBUTE]), ...proposed.map((entry) => entry.id)]);
+  const contacts = proposed.filter((entry) => entry.group === CONTACT_GROUP && contactAddress(entry.kind, entry.current));
+  for (const name of new Set(contacts.map((entry) => entry.id))) {
+    const all = contacts.filter((entry) => entry.id === name);
+    const chrome = all.filter((entry) => chromePartOf(entry.node));
+    const own = all.filter((entry) => !chrome.includes(entry));
+    const same = (one, other) => sameAddress(one.kind, one.current, other.current);
+    const tagged = own.filter((entry) => entry.node.attribs[KIND_ATTRIBUTE] === entry.kind && entry.node.attribs[EDIT_ATTRIBUTE]);
+    const main = tagged.find((entry) => entry.node.attribs[EDIT_ATTRIBUTE] === name) || own.find((entry) => chrome.some((shared) => same(entry, shared))) || own[0];
+    const named = tagged.map((entry) => ({ entry, id: entry.node.attribs[EDIT_ATTRIBUTE], label: entry.label }));
+    for (const entry of own) {
+      if (tagged.includes(entry) || same(entry, main)) continue;
+      let found = named.find((other) => same(entry, other.entry));
+      if (!found) {
+        const address = contactAddress(entry.kind, entry.current);
+        const stem = `${name}-${entry.kind === "phone" ? address.slice(-4) : idWords(address.replace(/^[^/]*\//, "")) || "link"}`;
+        let id2 = stem;
+        for (let n = 2; used.has(id2); n += 1) id2 = `${stem}-${n}`;
+        used.add(id2);
+        const words2 = $2(entry.node).text().replace(/\s+/g, " ").trim().slice(0, 40) || address;
+        named.push(found = { entry, id: id2, label: `${entry.label}: ${words2}` });
+      }
+      Object.assign(entry, { id: found.id, label: found.label });
+    }
+  }
 }
 function proposeTags(html, { route: route2 = "/", styles = "" } = {}) {
   const source = String(html ?? "");
@@ -17369,6 +17525,7 @@ function proposeTags(html, { route: route2 = "/", styles = "" } = {}) {
       });
     }
   }
+  nameOtherAddresses($2, proposed);
   const taken = new Set(proposed.filter((entry) => entry.block).map((entry) => entry.id));
   const counts = /* @__PURE__ */ new Map();
   const next = (block, role2) => {

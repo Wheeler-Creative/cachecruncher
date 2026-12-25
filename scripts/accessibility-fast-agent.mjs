@@ -452,8 +452,13 @@ function linkSelector(target) {
 // repeats across unrelated elements, so specificEnough drops the rule and the failure is never repaired. The
 // element's own edit id (data-ww-edit) is unique to it, the shared header and footer included: name that instead.
 // Larkfield Bike Repair, Nov 11 2026: the header button's dark-on-blue text was left failing on every page.
+// A label is a number on its own page ("Paragraph 2"), so a class in front of it does not make it a name either: the gold
+// strip of two article pages was `.smooth-scroll > p[data-ww-label="Paragraph 2"]`, and so was the home page's main
+// button. Dark words chosen for the gold left "Schedule a free consultation" unreadable on the button's brown (a law
+// firm's copy, staging f6a81cc0, Dec 24 2026).
+const EDITOR_LABEL = /\[data-ww-(?:label|kind|group)=/;
 function placedTarget(selector, html) {
-  if (specificEnough(selector)) return selector;
+  if (specificEnough(selector) && !EDITOR_LABEL.test(selector)) return selector;
   return ownTarget(html) || selector;
 }
 
@@ -481,6 +486,24 @@ function pageState(html) {
   const tag = /^<([a-z][a-z0-9-]*)/i.exec(open)?.[1]?.toLowerCase();
   const href = /\shref\s*=\s*"([^"]*)"/i.exec(open)?.[1];
   return tag === "a" && typeof href === "string" && /^\/(?!\/)/.test(href) ? ":not([aria-current])" : "";
+}
+
+// A CONTROL'S TYPE IS NOT A PLACE (Roosevelt Library, Dec 2026). axe names the one submit button of a page
+// `#collection-5e7d… button[type="submit"]`, and that id is on <body>: 18 event and ticket pages drawn on the home page's
+// shell carry it too, each with a submit button of its own on another ground. The home page's grey button got #262626,
+// which left theirs dark on dark; their round gave #969696, which left the home page's grey on grey; and so on from
+// Dec 5, one round undoing the last. The element's own edit id, or its own classes, say which button was measured.
+const TYPE_ONLY = /^(?:[a-z][a-z0-9-]*)?(?:\[type=(?:"[^"]*"|'[^']*')\])+$/i;
+const namesOnlyAType = (selector) => TYPE_ONLY.test(String(selector || "").trim().split(/\s*[>+~]\s*|\s+/).pop() || "");
+const STATE_CLASS = /^(?:is-|has-|js-)|^(?:active|current|open|opened|closed|hidden|visible|selected|disabled|loading|loaded|focus|hover)$/i;
+function ownControl(selector, html) {
+  if (!namesOnlyAType(selector)) return selector;
+  const own = ownTarget(html);
+  if (own) return own;
+  const open = /^<[^>]*(?:>|$)/.exec(String(html || "").trim())?.[0] || "";
+  const classes = (/\sclass="([^"]*)"/i.exec(open)?.[1] || "").split(/\s+/)
+    .filter((name) => /^[A-Za-z_-][\w-]*$/.test(name) && !STATE_CLASS.test(name)).slice(0, 3);
+  return classes.length ? `${selector}${classes.map((name) => `.${name}`).join("")}` : selector;
 }
 
 // The measured element's selector held to its page state, unless the selector already says it.
@@ -522,7 +545,7 @@ function contrastRules(violations) {
       };
       const measured = targetText(node.colourTarget || node.scopedTarget || node.target);
       // The measured element only in the page state it was measured in (pageState); a class carrier is not the element.
-      const exact = node.colourTarget ? measured : inPageState(node.scopedTarget ? measured : placedTarget(measured, node.html), node.html);
+      const exact = node.colourTarget ? measured : inPageState(ownControl(node.scopedTarget ? measured : placedTarget(measured, node.html), node.html), node.html);
       // EVERY FAILING ELEMENT GETS ITS FIX (owner, Nov 11 2026: "Dont let things fail but force it to be fixed"). Where
       // the colour comes from a class other elements share, the class is never recoloured; the element's own edit id,
       // which nothing else carries, takes the colour instead, so white text over a photo elsewhere keeps its colour.
@@ -551,6 +574,10 @@ function contrastRules(violations) {
       // its place failed; a bare class (an older scan, or axe's own selector) would recolour text that passes
       // where this one fails, so the page's own repair handles it instead.
       if (sharedClassSubject(exact) && !(node.colourTarget && anchored(exact))) { onOwn(); continue; }
+      // White words turned dark (or back) read on the fill they were measured on, and a pattern of classes also reaches
+      // words on another: `.smooth-scroll > p` is a gold strip on one page and a brown button on the next. The element
+      // itself takes such a colour, unless its selector already names one place.
+      if (readable.reversed && own && !namesPlace(exact)) { onOwn(); continue; }
       rules.push(...lift({ selector: exact.replace(POSITIONAL, "").replace(/\s+/g, " ").trim(), exact, declaration: `color: ${color} !important` }));
     }
   }
@@ -688,6 +715,22 @@ export function mergeOverrideRules(css, rules = []) {
       replacedRings += 1;
     }
   }
+  // A colour this block gave a kind of control (ownControl), now measured failing on another control it reached: the
+  // colour was never that control's. It is taken back rather than swapped for one that fails the first control again; the
+  // website's own colour returns to both, and whichever still fails is measured and named by itself.
+  const takenBack = [];
+  for (const rule of rules || []) {
+    if (!declaredColour(rule?.declaration)) continue;
+    // The measured control may now be named by its own classes; the kind it is one of is what an earlier round named.
+    const kind = String(rule.selector).replace(/(\])(?:\.[\w-]+)+$/, "$1");
+    const earlier = existing.get(`${kind}\u0000color`);
+    if (!earlier || !namesOnlyAType(kind)) continue;
+    const colour = declaredColour(earlier.declaration).toLowerCase();
+    if (!(rule.measured || []).some((seen) => String(seen?.fg || "").toLowerCase() === colour)) continue;
+    takenBack.push(earlier);
+    existing.delete(`${kind}\u0000color`);
+    if (kind === rule.selector) refused.add(kind);
+  }
   for (const rule of rules || []) {
     if (!isSafeOverrideSelector(rule?.selector) || !allowedRule(rule)) continue;
     // Rules from an earlier builder may still name a whole generated class; they are not written.
@@ -701,7 +744,7 @@ export function mergeOverrideRules(css, rules = []) {
   }
   // Forced colours on selectors that turned out to reach unrelated elements (a breadcrumb colour on buttons
   // sharing an editor label) stopped repairs converging; the failures they fixed are repaired at their source.
-  const removed = [];
+  const removed = [...takenBack];
   for (const [key, rule] of existing) {
     if (/^(?:color: #[0-9a-f]{6}|opacity: 1) !important$/.test(rule.declaration) && !specificEnough(rule.selector)) existing.delete(key);
     // A colour or fill an earlier round put on a whole generated class reached text nobody measured.
@@ -1221,7 +1264,8 @@ function decodeURIComponentSafe(value) {
 // Browserless repair for a whole site, run before it is committed: the names a
 // scan would ask for, with each link named by the heading of the page it opens.
 // layout/ is repaired too, because every deploy recomposes page chrome from it.
-export async function repairStaticAccessibility(siteDir) {
+// scrolling: selectors that stylesheets kept outside the website's files make scroll (migration-assets-lib.mjs).
+export async function repairStaticAccessibility(siteDir, { scrolling = [] } = {}) {
   const publicDir = path.join(siteDir, "public");
   const files = [];
   const stylesheets = [];
@@ -1235,7 +1279,7 @@ export async function repairStaticAccessibility(siteDir) {
   };
   await walk(publicDir);
   // What the site's stylesheets make scroll; each page adds its own <style> blocks (pageScrollContainers).
-  const siteScrolling = scrollContainerSelectors((await Promise.all(stylesheets.map((file) => readFile(file, "utf8").catch(() => "")))).join("\n"));
+  const siteScrolling = [...scrolling, ...scrollContainerSelectors((await Promise.all(stylesheets.map((file) => readFile(file, "utf8").catch(() => "")))).join("\n"))];
   const pageScrollContainers = (html) => {
     const $ = load(html);
     return [...new Set([...siteScrolling, ...scrollContainerSelectors($("style").map((_, style) => $(style).text()).get().join("\n"))])];

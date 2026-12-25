@@ -8,7 +8,8 @@ import { cleanTarget } from "./newsletter-blocks.js";
 
 // 6: pages drawn block by block from the pattern their set shares, links between lists, pages that stay the
 // website's own, lists with no list page. 7: the website's own additions to the pages drawn here (pageAdditions).
-export const COLLECTIONS_RENDER_VERSION = 7;
+// 8: a page's own title for search results (searchTitle).
+export const COLLECTIONS_RENDER_VERSION = 8;
 
 // look: "site" draws the list in the website's own design when one was kept from its pages (see
 // src/collections/collection-stencil.js); "simple" always uses the layout below. Without a kept design both are the simple layout.
@@ -84,9 +85,13 @@ export function richText(value, options = {}) {
   const out = [];
   let paragraph = [];
   let list = null;
+  // Steps with a blank line between them are one list, and after a photo or a paragraph the numbers go on: next is the
+  // number that follows the last step (0 before any), apart whether a blank line came since.
+  let next = 0;
+  let apart = false;
   let quote = [];
   const flushParagraph = () => { if (paragraph.length) out.push(`<p>${paragraph.map(inline).join("<br>")}</p>`); paragraph = []; };
-  const flushList = () => { if (list) out.push(`<${list.type}>${list.items.map((item) => `<li>${inline(item)}</li>`).join("")}</${list.type}>`); list = null; };
+  const flushList = () => { if (list) out.push(`<${list.type}${list.start > 1 ? ` start="${list.start}"` : ""}>${list.items.map((item) => `<li>${inline(item)}</li>`).join("")}</${list.type}>`); list = null; };
   const flushQuote = () => {
     if (quote.length) out.push(`<blockquote>${options?.quoteP ? `<p>${quote.map(inline).join("<br>")}</p>` : quote.map(inline).join("<br>")}</blockquote>`);
     quote = [];
@@ -98,10 +103,10 @@ export function richText(value, options = {}) {
     if (/^\\[^\\*]/.test(line)) { flushList(); flushQuote(); paragraph.push(line.slice(1)); continue; }
     const heading = /^(#{1,6})\s+(.+)$/.exec(line);
     const bullet = /^[-*•]\s+(.+)$/.exec(line);
-    const ordered = /^\d{1,3}[.)]\s+(.+)$/.exec(line);
+    const ordered = /^(\d{1,3})[.)]\s+(.+)$/.exec(line);
     const quoted = /^>\s?(.*)$/.exec(line);
     const photo = PHOTO_LINE.exec(line);
-    if (!line) flush();
+    if (!line) { apart = true; if (list?.type !== "ol") flush(); }
     else if (photo) { flush(); out.push(photoLine(photo, figure)); }
     else if (/^-{3,}$/.test(line)) { flush(); out.push("<hr>"); }
     else if (heading) {
@@ -112,8 +117,10 @@ export function richText(value, options = {}) {
     else if (bullet || ordered) {
       flushParagraph(); flushQuote();
       const type = bullet ? "ul" : "ol";
-      if (list?.type !== type) { flushList(); list = { type, items: [] }; }
-      list.items.push((bullet || ordered)[1]);
+      const goesOn = Boolean(ordered && next && apart), typed = ordered ? Number(ordered[1]) : 0;
+      if (list?.type !== type || (goesOn && typed !== next)) { flushList(); list = { type, items: [], start: goesOn ? Math.max(1, typed) : 1 }; }
+      list.items.push(bullet ? bullet[1] : ordered[2]);
+      if (ordered) { next = list.start + list.items.length; apart = false; }
     } else { flushList(); flushQuote(); paragraph.push(line); }
   }
   flush();
@@ -219,7 +226,8 @@ export function renderItemFragment(list, item, { language = "en" } = {}) {
       ? `<div class="ww-collection-body"><div class="ww-collection-aside">${lead}</div><div class="ww-collection-main-column">${rest}</div></div>`
       : `<div class="ww-collection-content">${rest}</div>`)
     + "</article>";
-  return { head: STYLE, body };
+  // plainHeader: nothing dark at its top for the home page's header to lie over (composeCollectionPage).
+  return { head: STYLE, body, plainHeader: true };
 }
 
 // A list's own page: its title, the owner's introduction, and a card for each published page.
@@ -236,7 +244,21 @@ export function renderListFragment(list, { language = "en", empty = "" } = {}) {
     + `<header class="ww-collection-head"><h1>${escape(list.title)}</h1>${list.intro ? `<div class="ww-collection-intro">${richText(list.intro)}</div>` : ""}</header>`
     + (cards ? `<ul class="ww-collection-items ww-index-${design.index}">${cards}</ul>` : empty ? `<p class="ww-collection-empty">${escape(empty)}</p>` : "")
     + "</section>";
-  return { head: STYLE, body };
+  // plainHeader: nothing dark at its top for the home page's header to lie over (composeCollectionPage).
+  return { head: STYLE, body, plainHeader: true };
+}
+
+// Whether an event is on or still to come, for the events list and an event's own page. An all-day event is on through its
+// last day (endAt is that day itself). Kept as midnight UTC, its first ten characters are its day, in its own time zone.
+// The owner's form keeps midnight in the owner's browser instead, whatever zone the event has: its day ends 24 hours on.
+export function stillOn(event, now) {
+  const end = event.endAt || event.startAt;
+  if (!event.allDay) return Date.parse(end) >= now;
+  if (Date.parse(end) % 86400000) return Date.parse(end) + 86400000 >= now;
+  const today = (timeZone) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(now));
+  let day;
+  try { day = today(event.timeZone || "UTC"); } catch { day = today("UTC"); }
+  return String(end).slice(0, 10) >= day;
 }
 
 // A whole page for a frame or a website that cannot lend its own header and footer.

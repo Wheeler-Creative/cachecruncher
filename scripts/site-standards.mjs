@@ -303,6 +303,8 @@ export async function localLinkIssues(html, route, siteRoot = null, fileOverride
     if (/^[a-z][a-z0-9+.-]*:/i.test(href)) continue;
     let pathname;
     try { pathname = new URL(href, `https://generated.invalid${route}`).pathname; } catch { issues.push(`invalid link ${href}`); continue; }
+    // An uploaded file or picture is served from the media library, not from public/ (src/content/site-rules.js skips both too).
+    if (/^\/(?:media\/files|images)\//.test(pathname)) continue;
     const relative = decodeURIComponent(pathname).replace(/^\/+/, "");
     const candidates = relative === ""
       ? ["index.html"]
@@ -323,6 +325,15 @@ export async function localLinkIssues(html, route, siteRoot = null, fileOverride
 // scripts/form-check-rewriter.js) when the page is served, and a second widget or script fights it for the form.
 export const OWN_CAPTCHA_SCRIPT = /(?:google\.com|gstatic\.com|recaptcha\.net)\/recaptcha\/|hcaptcha\.com\/|challenges\.cloudflare\.com\/turnstile/i;
 export const OWN_CAPTCHA_MARKUP = ".g-recaptcha,.h-captcha,.cf-turnstile,[data-sitekey]";
+
+// The forms the integrations library draws (src/integrations/providers/connections.js): the route in the website's own API
+// each one posts to, and the behaviour that sends it. Written out here because this file is installed into customer
+// repositories on its own; scripts/edits/site-tools.test.mjs holds it to the library.
+const INTEGRATION_FORMS = Object.freeze({
+  mailchimp: "mailchimp-signup", kit: "kit-signup", brevo: "brevo-signup", mailerlite: "mailerlite-signup", klaviyo: "klaviyo-signup",
+  hubspot: "hubspot-contact", airtable: "airtable-record", "google-sheets": "google-sheets-row", slack: "slack-alert", discord: "discord-alert",
+  "sms-alert": "sms-alert", zapier: "zapier-send", make: "make-send", webhook: "webhook-send"
+});
 
 export function formIssues(html) {
   const issues = [];
@@ -362,6 +373,9 @@ export function formIssues(html) {
       issues.push("managed subscription form needs its declared behavior, required email and explicit consent");
       return;
     }
+    const route = /^\/api\/x\/([a-z0-9-]+)$/.exec(path)?.[1];
+    if (route && Object.hasOwn(INTEGRATION_FORMS, route)
+      && String(form.attr("data-ww-site-behavior") || "").split(/\s+/).includes(INTEGRATION_FORMS[route])) return;
     issues.push("form has no deliverable action");
   });
   return issues;
@@ -966,25 +980,57 @@ const RANGE = String.raw`\s*(?:[-–—]|to|&[a-z]+;|&#x?[0-9a-f]+;)\s*`;
 // Deliberately shared by the check and the repair below. Symmetry is the point:
 // whatever is reported as a finding must be exactly what gets rewritten, or a
 // page fails the standard with no automated pass able to clear it.
+//
+// The sign may have a name between it and the year; the bare word may not, or
+// "Copyright Act of 1976" and "Copyright Agent, 2010 Main Street" read as
+// notices. A year is 19xx or 20xx with no digit after it, so a zip code or a
+// phone number is not one. A range may end in two digits ("2019-23").
+const SIGN = "©|&copy;|&#169;";
 const COPYRIGHT = new RegExp(
-  String.raw`(©|&copy;|&#169;|\bcopyright\b)([^0-9<]{0,20})((?:\d{4}${RANGE})?)(\d{4})`,
+  String.raw`((?:${SIGN}|\bcopyright\s*\(c\))[^0-9<]{0,20}|\bcopyright\b(?:[\s:,]|&nbsp;)*(?:(?:${SIGN})(?:[\s:,]|&nbsp;)*)?)`
+  + String.raw`(?:(\d{4}${RANGE})((?:19|20)\d{2})|(\d{4}(?:[-–—]|&[mn]dash;|&#(?:8211|8212|x2013|x2014);))(\d{2})(?!-)|((?:19|20)\d{2})(?![-–—]\d))(?!\d)`,
   "gi"
 );
+const PICTURE_CREDIT = /(?<!\p{L})(?:photos?|images?|pictures?|credits?)(?:\s+by\s[^<>.]{1,60})?[\s:]*$/iu;
+
+// A picture's credit names somebody else's work, and an attribute is a file
+// name or a description: neither is the website's own notice. The copyright
+// line in the page's head is.
+function isSiteNotice(html, index) {
+  const before = html.slice(0, index);
+  if (before.lastIndexOf("<fig") > before.lastIndexOf("</fig")) return false;
+  const tag = /^<([a-z][\w-]*)[\s/][^>]*$/i.exec(before.slice(Math.max(0, before.lastIndexOf("<"))));
+  if (tag) return tag[1].toLowerCase() === "meta";
+  return !PICTURE_CREDIT.test(before.slice(-100));
+}
+
+// Every notice whose year is not this one: the year it shows, and itself put right.
+function staleCopyright(html, year) {
+  const stale = [];
+  for (const match of html.matchAll(COPYRIGHT)) {
+    const [whole, mark, range, end, shortRange, shortEnd, single] = match;
+    let found = Number(end || single);
+    if (shortEnd) {
+      const start = Number(shortRange.slice(0, 4));
+      found = start - (start % 100) + Number(shortEnd);
+      if (found < start) found += 100;
+      if (found > year + 1) continue; // "2019-05" is a month, not a range
+    }
+    if (found === year || !isSiteNotice(html, match.index)) continue;
+    stale.push({ index: match.index, whole, found,
+      fixed: shortEnd ? `${mark}${shortRange}${String(year).slice(-2)}` : `${mark}${range || ""}${year}` });
+  }
+  return stale;
+}
 
 // A stale copyright year is the most visible way a generated site announces it
 // was made by something with no idea what day it is. One shipped reading
 // "© 2024 Best Picture. All rights reserved." in 2026 - not wrong by accident,
 // because nothing had ever told the generator what year it was.
 export function copyrightIssues(html, { year = new Date().getUTCFullYear() } = {}) {
-  const issues = [];
-  for (const match of String(html || "").matchAll(COPYRIGHT)) {
-    const found = Number(match[4]);
-    if (found === year) continue;
-    issues.push(found > year
-      ? `copyright year ${found} is in the future; this year is ${year}`
-      : `copyright year ${found} is stale; this year is ${year}`);
-  }
-  return issues;
+  return staleCopyright(String(html || ""), year).map(({ found }) => (found > year
+    ? `copyright year ${found} is in the future; this year is ${year}`
+    : `copyright year ${found} is stale; this year is ${year}`));
 }
 
 // Rewrites the year rather than asking a model to get it right.
@@ -995,8 +1041,11 @@ export function copyrightIssues(html, { year = new Date().getUTCFullYear() } = {
 // A range keeps its start: "© 2020-2024" becomes "© 2020-2026", which is what
 // a business trading since 2020 actually wants.
 export function freshenCopyrightYear(html, { year = new Date().getUTCFullYear() } = {}) {
-  return String(html || "").replace(COPYRIGHT, (whole, mark, gap, range, found) =>
-    (Number(found) === year ? whole : `${mark}${gap}${range}${year}`));
+  let out = String(html || "");
+  for (const { index, whole, fixed } of staleCopyright(out, year).reverse()) {
+    out = out.slice(0, index) + fixed + out.slice(index + whole.length);
+  }
+  return out;
 }
 
 // ---- Images ----------------------------------------------------------------
@@ -1167,6 +1216,17 @@ export async function pageStandardsFindings(html, { route = "/", file = null, or
 
 // ---- Introducing a standard to sites that predate it -----------------------
 
+// A finding whose words say how much of the fault there is, as the fault and its size: three main headings cut to two is
+// less of the same fault, not a new one.
+function sizedFinding(finding) {
+  const counted = finding.match(/^(\d+) (.+)$/);
+  if (counted) return { fault: counted[2], size: Number(counted[1]) };
+  const long = finding.match(/^(<title>|meta description) is (\d+) characters/);
+  if (long) return { fault: long[1], size: Number(long[2]) };
+  const unbalanced = finding.match(/^(unbalanced <\w+> tags) \((\d+) open, (\d+) close\)$/);
+  return unbalanced && { fault: unbalanced[1], size: Math.abs(unbalanced[2] - unbalanced[3]) };
+}
+
 // An edit may not make a page worse. It does not have to fix what was already
 // wrong.
 //
@@ -1200,10 +1260,16 @@ export async function standardsRegressions(before, after, options = {}) {
   // Compared as multisets, not sets: a page that had one unsized image and now
   // has four has regressed, even though the wording of the finding is identical.
   const introduced = (previous, current) => {
-    const counts = new Map();
-    for (const finding of previous) counts.set(finding, (counts.get(finding) || 0) + 1);
+    const counts = new Map(), sizes = new Map();
+    for (const finding of previous) {
+      counts.set(finding, (counts.get(finding) || 0) + 1);
+      const sized = sizedFinding(finding);
+      if (sized) sizes.set(sized.fault, sized.size);
+    }
     const added = [];
     for (const finding of current) {
+      const sized = sizedFinding(finding);
+      if (sized && sized.size <= sizes.get(sized.fault)) continue;
       const remaining = counts.get(finding) || 0;
       if (remaining) counts.set(finding, remaining - 1);
       else added.push(finding);

@@ -63,17 +63,39 @@ const RECAPTCHA_LOADER = String.raw`(function () {
   if (!config || !config.key) return;
   var loading = null;
   var boxes = new Map();
+  // How long a held form waits for Google at most. Long enough for a slow connection, whose form goes with its token.
+  var LONGEST_WAIT = 20000;
+  // api.js defines grecaptcha itself and then fetches the library from www.gstatic.com, so grecaptcha being there does
+  // not mean the check works: only its call of wwFormCheckReady does. A library that is refused fails at once.
   function load() {
     if (loading) return loading;
     loading = new Promise(function (resolve, reject) {
-      window.wwFormCheckReady = function () { resolve(window.grecaptcha); };
+      var settled = false;
+      window.wwFormCheckReady = function () {
+        settled = true; failed = false;
+        window.removeEventListener("error", refused, true);
+        // Too late for the form that gave up, but the next one has it.
+        loading = Promise.resolve(window.grecaptcha);
+        resolve(window.grecaptcha);
+      };
+      function refused(event) {
+        var from = event.target && event.target.tagName === "SCRIPT" ? event.target.src : "";
+        if (/^https:\/\/www\.gstatic\.(?:com|cn)\/recaptcha\//.test(from)) fail();
+      }
       var script = document.createElement("script");
       script.src = "https://www.google.com/recaptcha/api.js?onload=wwFormCheckReady&render=" + (config.kind === "checkbox" ? "explicit" : encodeURIComponent(config.key));
       script.async = true;
-      var fail = function () { loading = null; failed = true; reject(new Error("unavailable")); };
+      var fail = function () {
+        if (settled) return;
+        settled = true; loading = null; failed = true;
+        window.removeEventListener("error", refused, true);
+        reject(new Error("unavailable"));
+      };
       script.onerror = fail;
+      window.addEventListener("error", refused, true);
       document.head.appendChild(script);
       setTimeout(function () { if (!window.grecaptcha) fail(); }, 10000);
+      setTimeout(fail, LONGEST_WAIT);
     });
     return loading;
   }
@@ -90,6 +112,8 @@ const RECAPTCHA_LOADER = String.raw`(function () {
     return load().then(function (g) {
       if (!boxes.has(container)) {
         var waiting = [];
+        // Google draws only in an empty box, and an "unavailable" left there by an earlier send would go before the tick.
+        container.textContent = "";
         var id = g.render(container, { sitekey: config.key, callback: function (value) { waiting.splice(0).forEach(function (done) { done(value); }); } });
         boxes.set(container, { id: id, waiting: waiting });
       }
@@ -108,6 +132,7 @@ const RECAPTCHA_LOADER = String.raw`(function () {
     }
     return load().then(function (g) {
       return new Promise(function (resolve, reject) {
+        setTimeout(function () { reject(new Error("unavailable")); }, LONGEST_WAIT);
         g.ready(function () { g.execute(config.key, { action: action }).then(resolve, reject); });
       });
     });
@@ -208,6 +233,8 @@ const RECAPTCHA_LOADER = String.raw`(function () {
       event.preventDefault();
       event.stopImmediatePropagation();
       box(field).then(function () { field.scrollIntoView({ block: "center" }); }, function () {
+        // Sent on once, whatever refused: held again, it would be sent and held without end.
+        failed = true;
         unavailable(field);
         setTimeout(function () { if (form.requestSubmit) form.requestSubmit(); else form.submit(); }, 0);
       });

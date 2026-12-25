@@ -14,7 +14,7 @@
 // docs/collections/event-pages.md.
 
 import { composeCollectionPage, pageAdditions } from "./collection-pages-site.js";
-import { richText } from "./collection-render.js";
+import { richText, stillOn } from "./collection-render.js";
 import { cleanTarget } from "./newsletter-blocks.js";
 import { LOOK_ID, drawLook, lookPlaces } from "./look-site.js";
 
@@ -235,9 +235,15 @@ const cleanPartList = (list, parts) => (Array.isArray(list) ? list : []).filter(
   .map((entry) => ({ slot: line(entry.slot, 40), part: String(entry.part) }));
 
 // A seating chart as the copy carries it: { name, width, height, stage?, sections: [{ name, tables?: [{ label, x, y, r, seats: [[x, y]] }],
-// rows?: [{ label, seats: [[x, y]] }] }] }. Read only: a picture of the room, never a way to choose a seat.
+// rows?: [{ label, seats: [[x, y]] }] }] }, or for a room on several floors { name, floors: [one such chart each] }.
+// Read only: a picture of the room, never a way to choose a seat.
 function cleanSeating(value) {
   if (!isObject(value)) return null;
+  if (Array.isArray(value.floors)) {
+    const floors = value.floors.slice(0, 40).map((floor) => cleanSeating({ ...floor, floors: null })).filter(Boolean);
+    const seats = floors.reduce((sum, floor) => sum + floor.seats, 0);
+    return floors.length && seats <= EVENT_PAGE_LIMITS.seatingSeats ? { name: line(value.name, 120), floors, seats } : null;
+  }
   const number = (entry) => (Number.isFinite(Number(entry)) ? Math.round(Number(entry) * 10) / 10 : null);
   const width = number(value.width), height = number(value.height);
   if (!(width > 0 && height > 0)) return null;
@@ -682,8 +688,6 @@ export function partsMarkup(parts, { language = "en", currency = "USD", id = "ww
     .map((part, index) => partMarkup(part, pages, { language, words, id: `${id}-${index + 1}` })).join("");
 }
 
-// An all-day event runs to the end of its last day (endAt is that day itself).
-const stillOn = (event, now) => Date.parse(event.endAt || event.startAt) + (event.allDay ? 24 * 3600 * 1000 : 0) >= now;
 const datesOf = (pages, seriesId) => pages.events.filter((event) => event.seriesId === seriesId);
 
 // The way to reply: the event's tickets link under the owner's word for it, its deadline, and for an event whose kinds
@@ -1538,8 +1542,9 @@ async function borrowedPage(request, pages, route, event, { shell, language, now
   // name it was written for, else this event's name alone.
   const was = event.page.madeFor?.title || "";
   let described = false, titled = "";
+  // Only the page's own title: a <title> in the body is an icon's name.
   const headed = new HTMLRewriter()
-    .on("title", { text(chunk) {
+    .on("head > title", { text(chunk) {
       titled += chunk.text;
       if (!chunk.lastInTextNode) { chunk.remove(); return; }
       const said = decoded(titled);

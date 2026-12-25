@@ -213,16 +213,35 @@ function buttonsOf(source) {
   return { buttonStyle: look ? "site" : "flyer", buttonLook: look };
 }
 
+// A page's path from what a person writes for it: "/menu", "menu", or the page's whole address, with or without https://.
+// What follows a ? or # is not part of the page. Null when it cannot be a page's address.
 export function cleanPath(value) {
-  const text = String(value ?? "").trim();
-  if (!text.startsWith("/") || text.startsWith("//") || text.length > 300 || /[\s<>"`\\?#]/.test(text)) return null;
-  return text;
+  let text = String(value ?? "").trim();
+  if (!text || /[\s<>"`\\]/.test(text)) return null;
+  // "mysite.com/menu" is an address; "menu.html" is a page.
+  if (/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?=[/?#]|$)/i.test(text) && !/^[^/?#]+\.(?:html?|php|aspx?)(?:[?#]|$)/i.test(text)) text = `https://${text}`;
+  if (/^https?:\/\//i.test(text)) { try { text = new URL(text).pathname; } catch { return null; } }
+  text = text.split(/[?#]/)[0];
+  if (!text || text.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(text)) return null;
+  // As a visitor's browser asks for it, which is what it is compared with: "/menü" is asked for as "/men%C3%BC".
+  try { text = new URL(text.startsWith("/") ? text : `/${text}`, "https://page.invalid").pathname; } catch { return null; }
+  return text.startsWith("//") || text.length > 300 ? null : text;
+}
+
+const pathLines = (paths) => (Array.isArray(paths) ? paths : String(paths || "").split(/[\n,]+/)).filter((path) => String(path ?? "").trim());
+
+// What stops a pop-up for "Only the pages I list" from being kept as asked. Reading one back (normalizeDisplay) drops what it
+// cannot use, and a list with nothing left is every page: never what someone who listed pages meant.
+export function displayProblem(display) {
+  if (display?.pages !== "chosen") return "";
+  const lines = pathLines(display.paths), unread = lines.find((path) => !cleanPath(path));
+  if (unread !== undefined) return `“${String(unread).trim().slice(0, 120)}” is not a page address. Write it as /menu, or paste the page's full address.`;
+  return lines.length ? "" : "List at least one page to show it on, such as /menu.";
 }
 
 export function normalizeDisplay(input = {}) {
   const source = input && typeof input === "object" && !Array.isArray(input) ? input : {};
-  const paths = [...new Set((Array.isArray(source.paths) ? source.paths : String(source.paths || "").split(/[\n,]+/))
-    .map(cleanPath).filter(Boolean))].slice(0, MAX_POPUP_PATHS);
+  const paths = [...new Set(pathLines(source.paths).map(cleanPath).filter(Boolean))].slice(0, MAX_POPUP_PATHS);
   const pages = POPUP_PAGES.includes(source.pages) ? source.pages : DEFAULT_DISPLAY.pages;
   const delay = Math.round(Number(source.delaySeconds));
   return {

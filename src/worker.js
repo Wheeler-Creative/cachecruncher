@@ -187,7 +187,11 @@ async function serveImage(request, env, ctx, url) {
 // all. So a ranged request is answered with that range, read from storage as a range.
 async function serveMedia(request, env, url) {
   if (!env.MEDIA) return new Response("Not found", { status: 404 });
-  const key = MEDIA_PREFIX + decodeURIComponent(url.pathname.slice("/media/".length));
+  const relative = decodeURIComponent(url.pathname.slice("/media/".length));
+  // The platform's records sit beside the files: never served. source/<host>/ holds a copied website's own files, so only
+  // a build's raw pages (source/<build id>/) are refused there. INTERNAL_MEDIA_FILE in site-content-worker.js is the same rule.
+  if (/^(?:meta|snapshots|blueprints|sitemaps|source\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/./i.test(relative) || /(?:^|\/)\.\.(?:\/|$)/.test(relative)) return new Response("Not found", { status: 404 });
+  const key = MEDIA_PREFIX + relative;
   // One range, as a player sends it. Anything else is answered with the whole file, which every client accepts.
   const asked = /^bytes=(\d*)-(\d*)$/.exec((request.headers.get("range") || "").trim());
   let object = null;
@@ -420,14 +424,17 @@ function storeNavigationSettings(snapshot) {
     items: (Array.isArray(group.items) ? group.items : []).filter((item) => local(item.href) && (!item.until || String(item.until) >= today))
   })).filter((group) => group.items.length);
   const groups = lists(saved.groups);
+  // A gallery or catalog sells nothing, so it has no cart (storeMode in shop-policy.js).
+  const selling = storeMode(snapshot?.storeDisplay) === "shop";
+  // Nor has a shop that cannot take an order yet, unless its owner asked for one (cartChosen, normalizeStoreNavigation): a
+  // menu saved for its words or its lists has the cart on without anyone having chosen it.
+  const cartWaits = selling && saved.showCart !== false && !shopCanSell(snapshot) && saved.cartChosen !== true;
   return {
     // The owner's own store buttons (storeNavigation.buttons): a name, the filtered store page it opens and its own lists.
     buttons: (Array.isArray(saved.buttons) ? saved.buttons : []).filter((button) => button?.label && local(button.href))
       .map((button) => ({ label: String(button.label), href: String(button.href), groups: lists(button.groups) })),
     showStore: saved.showStore !== false, label: String(saved.label || snapshot?.built?.name || "Store"), allLabel: String(saved.allLabel || "All products"),
-    // A gallery or catalog sells nothing, so it has no cart (storeMode in shop-policy.js).
-    selling: storeMode(snapshot?.storeDisplay) === "shop",
-    showCart: saved.showCart !== false && storeMode(snapshot?.storeDisplay) === "shop", cartLabel: String(saved.cartLabel || "Cart"), groups,
+    cartWaits, showCart: selling && saved.showCart !== false && !cartWaits, cartLabel: String(saved.cartLabel || "Cart"), groups,
     // Whether the cart opens beside the page or on its own page: the shop's setting, or "" to leave each cart link as
     // the website was built (storeCartOpens in shop-policy.js; docs/commerce/store-browsing-extras.md).
     cartOpens: storeCartOpens(snapshot?.storeDisplay, snapshot?.built),
@@ -436,6 +443,12 @@ function storeNavigationSettings(snapshot) {
     // Snapshots from before order history was opt-in say enabled without the owner choosing it.
     orderHistory: snapshot?.customerOrderHistory?.optIn === true && snapshot.customerOrderHistory.enabled === true
   };
+}
+
+// Whether the shop can take an order: payments connected and working, and sales tax decided (accountReady in
+// src/commerce/site-commerce.js). A store file that does not say counts as able, as it did before this was asked.
+function shopCanSell(snapshot) {
+  return snapshot?.checkoutReady !== false;
 }
 
 function cartLinkContent(label) {
@@ -563,9 +576,11 @@ async function legacyaddCommerceNavigation(response, env) {
           if (configured) element.setInnerContent(settings.label);
           element.after(storeSubmenuMarkup(withHistory()), { html: true });
         }
-      } else if (cart && (configured || !settings.selling)) {
-        if (!settings.showCart) element.replace('<span hidden data-ww-store-hidden></span>', { html: true });
-        else if (classes.includes(" ww-cart-nav ") && !classes.includes(" ww-sh-icon ")) element.setInnerContent(cartLinkContent(settings.cartLabel), { html: true });
+      } else if (cart && (configured || !settings.showCart)) {
+        // A copied header's own cart icon is part of its design, so it stays while the shop is being set up.
+        const icon = classes.includes(" ww-sh-icon ");
+        if (!settings.showCart) { if (!settings.cartWaits || !icon) element.replace('<span hidden data-ww-store-hidden></span>', { html: true }); }
+        else if (classes.includes(" ww-cart-nav ") && !icon) element.setInnerContent(cartLinkContent(settings.cartLabel), { html: true });
       }
     }
   }).on("header nav a[href], header ul.nav-list a[href], header ul#primary-nav a[href]", {
@@ -712,6 +727,10 @@ async function legacycommerceRoutes(env) {
   return [...routes.values()].sort((left, right) => left.path.localeCompare(right.path));
 }
 
+function isPageListAddress(pathname) {
+  try { return decodeURIComponent(pathname).replace(/^[/]+/, "/") === "/site-manifest.json"; } catch { return false; }
+}
+
 async function legacyaddCommerceRoutesToManifest(response, env) {
   if (!response.ok) return response;
   let manifest;
@@ -728,21 +747,28 @@ async function legacyaddCommerceRoutesToManifest(response, env) {
   for (const route of eventDetailRoutes(await readEventSnapshot(env))) {
     routes.set(route.path, { path: route.path, name: route.name, purpose: "Managed event detail" });
   }
-  return Response.json({ ...manifest, routes: [...routes.values()] }, {
+  // Public: only names and addresses leave, never the plan's notes, which files written before Dec 23 2026 still hold.
+  return Response.json({ ...manifest,
+    routes: [...routes.values()].map(({ name, path, sourcePath }) => ({ name, path, ...(sourcePath ? { sourcePath } : {}) })),
+    ...(Array.isArray(manifest.sections) ? { sections: manifest.sections.map(({ name, anchor }) => ({ name, anchor })) } : {})
+  }, {
     headers: { "cache-control": "public, max-age=60, stale-while-revalidate=3600" }
   });
 }
 
 async function legacyaddCommerceRoutesToSitemap(body, env, origin) {
   const snapshot = await readCommerceSnapshot(env);
-  const hidden = new Set(snapshot?.hiddenProductPaths || []);
+  // Search engines are not sent to a cart nobody can fill: a gallery's, a catalog's, or a shop's before it can take an
+  // order. The two pages can be in the file written at build time as well.
+  const closed = snapshot?.enabled && !(storeMode(snapshot.storeDisplay) === "shop" && shopCanSell(snapshot)) ? ["/cart/", "/checkout/"] : [];
+  const hidden = new Set([...(snapshot?.hiddenProductPaths || []), ...closed]);
   body = String(body).replace(/<url>\s*<loc>([^<]+)<\/loc>[\s\S]*?<\/url>/g, (entry, loc) => {
     try { return hidden.has(new URL(loc, origin).pathname) ? "" : entry; } catch { return entry; }
   });
   const known = new Set([...String(body).matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => {
     try { return new URL(match[1], origin).pathname; } catch { return ""; }
   }));
-  const storeRoutes = await commerceRoutes(env);
+  const storeRoutes = (await commerceRoutes(env)).filter((route) => !closed.includes(route.path));
   const routes = [...storeRoutes, ...(storeRoutes.some((route) => route.path === "/checkout/") ? [{ path: "/cart/", name: "Cart" }] : []),
     // The shop's written policy pages (serveStorePolicy), which have no file behind them either.
     ...(snapshot?.enabled ? snapshot.storePolicies || [] : []),
@@ -1406,6 +1432,11 @@ async function commercePage(title, main, env, url, description = "", pageTitle =
   const ownTitle = String(pageTitle || title || "").trim();
   const siteName = String(STORE_SITE_NAME || "").trim();
   const fullTitle = !siteName || ownTitle.toLowerCase().includes(siteName.toLowerCase()) ? ownTitle || siteName : ownTitle + " | " + siteName;
+  const share = { title: fullTitle, description: String(description || title).slice(0, 300), url: url.origin + url.pathname,
+    ...(options.image ? { image: new URL(options.image, url.origin).href } : {}) };
+  const shareTags = Object.entries(share).map(([key, value]) => '<meta property="og:' + key + '" content="' + escapeStoreHtml(value) + '">').join("");
+  // The home page's own, which those replace; the twitter ones are read from the og ones when they are not there.
+  const homeShare = options.image ? /^(?:og|twitter):(?:title|description|url|image(?::.*)?)$/i : /^(?:og|twitter):(?:title|description|url)$/i;
   if (env.ASSETS) {
     const homepage = await env.ASSETS.fetch(new Request(new URL("/", url.origin)));
     if (homepage.ok && String(homepage.headers.get("content-type") || "").includes("text/html")) {
@@ -1414,6 +1445,8 @@ async function commercePage(title, main, env, url, description = "", pageTitle =
           .replace(/\s+aria-current="page"/g, "")
           .replace(/<title\b[^>]*>[\s\S]*?<\/title>/i, "<title>" + escapeStoreHtml(fullTitle) + "</title>")
           .replace(/<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i, '<meta name="description" content="' + escapeStoreHtml(String(description || title).slice(0, 300)) + '">')
+          .replace(/<meta\b[^>]*?\b(?:property|name)="([^"]*)"[^>]*>/gi, (tag, name) => homeShare.test(name) ? "" : tag)
+          .replace(/<\/head>/i, () => shareTags + "</head>")
           .replace(/<main\b([^>]*)>[\s\S]*?<\/main>/i, (_, attributes) => "<main" + attributes + ">" + main + "</main>")
           .replace(/(<body\b[^>]*\bclass=")([^"]*)"/i, (_, start, names) => start + storePageBodyClasses(names).join(" ") + '"');
         return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "Link": "<" + url.origin + url.pathname + ">; rel=canonical" } });
@@ -1428,6 +1461,8 @@ async function commercePage(title, main, env, url, description = "", pageTitle =
         .on("title", { element(element) { element.setInnerContent(fullTitle); } })
         .on('link[rel="canonical"]', { element(element) { element.setAttribute("href", url.origin + url.pathname); } })
         .on('meta[name="description"]', { element(element) { element.setAttribute("content", String(description || title).slice(0, 300)); } })
+        .on("meta", { element(element) { if (homeShare.test(element.getAttribute("property") || element.getAttribute("name") || "")) element.remove(); } })
+        .on("head", { element(element) { element.onEndTag((end) => { end.before(shareTags, { html: true }); }); } })
         .on("main", { element(element) { element.setAttribute("class", (element.getAttribute("class") || "") + (options.themed ? " ww-commerce-themed" : " ww-commerce-main")); element.setInnerContent(main, { html: true }); } })
         .on('script[src="' + platformScript + '"]', { element() { sharedRuntime = true; } })
         .on("body", { element(element) {
@@ -1493,7 +1528,7 @@ async function serveManagedEventPage(env, url, route) {
     + (description ? '<div class="ww-event-description"><p>' + description + '</p></div>' : "")
     + (event.status === "cancelled" ? '<p role="status">This event has been cancelled.</p>' : "")
     + '</article>';
-  const page = await commercePage(event.title || "Event", main, env, url);
+  const page = await commercePage(event.title || "Event", main, env, url, "", "", { image: imageMarkup ? image : "" });
   const marked = new Response(page.body, page);
   marked.headers.set("x-ww-managed-event", "1");
   return marked;
@@ -1581,17 +1616,22 @@ async function serveCommerceProductPage(request, env, pathname) {
   };
   const product = products.find(onPage);
   if (!product) return new Response("Product not found", { status: 404 });
+  // The option the page opens on (the store's script and a copied theme choose the same): the first that can be bought,
+  // else the first on sale. Its price and availability are the page's; the first row can be a size that is sold out or
+  // switched off.
+  const rows = products.filter(onPage);
+  const offered = rows.find((row) => row.active && row.purchasable) || rows.find((row) => row.active) || product;
   // A gallery's products have no pages; a catalog's pages describe the product and sell nothing.
   const mode = storeMode(snapshot.storeDisplay);
   if (mode === "gallery") return notFoundPage(env, new URL(request.url), new Response("Product not found", { status: 404 }));
   const image = product.imageUrl || product.catalog?.images?.[0]?.url || "";
-  const available = product.active && product.purchasable;
+  const available = offered.active && offered.purchasable;
   // Sold in the shop only (catalog.inStoreOnly): never on sale online. Said with where to find the shop before any
   // script runs, and told to search engines as in store only, not out of stock.
-  const inStore = product.catalog?.inStoreOnly === true;
+  const inStore = offered.catalog?.inStoreOnly === true;
   const status = inStore ? "Available in our shop. Not sold online." + (snapshot.inStoreNote ? " " + escapeStoreHtml(snapshot.inStoreNote) : "")
-    : product.orderingClosed ? "Pre-orders closed" : available
-    ? product.catalog?.saleType === "preorder" ? "Available to pre-order" : "Available"
+    : offered.orderingClosed ? "Pre-orders closed" : available
+    ? offered.catalog?.saleType === "preorder" ? "Available to pre-order" : "Available"
     : "Not currently available to order";
   // Its customers' reviews (shop-reviews.js on the platform writes them; the list row names their file), drawn into the
   // page and given to search engines with the stars they add up to.
@@ -1601,10 +1641,10 @@ async function serveCommerceProductPage(request, env, pathname) {
     ...(product.catalog?.brand ? { brand: { "@type": "Brand", name: product.catalog.brand } } : {}),
     ...productReviewSchema(reviews),
     image: [...new Set([product.imageIsDefault ? "" : image, ...(product.catalog?.images || []).map((entry) => entry.url)].filter(Boolean))].map((value) => new URL(value, request.url).href),
-    ...(product.priceAmount != null ? { offers: { "@type": "Offer", url: new URL(request.url).origin + route,
-      priceCurrency: product.currency,
-      price: product.priceAmount / (10 ** new Intl.NumberFormat("en", { style: "currency", currency: product.currency }).resolvedOptions().maximumFractionDigits),
-      ...(mode === "shop" ? { availability: "https://schema.org/" + (inStore ? "InStoreOnly" : available ? product.catalog?.saleType === "preorder" ? "PreOrder" : "InStock" : "OutOfStock") } : {}) } } : {}) };
+    ...(offered.priceAmount != null ? { offers: { "@type": "Offer", url: new URL(request.url).origin + route,
+      priceCurrency: offered.currency,
+      price: offered.priceAmount / (10 ** new Intl.NumberFormat("en", { style: "currency", currency: offered.currency }).resolvedOptions().maximumFractionDigits),
+      ...(mode === "shop" ? { availability: "https://schema.org/" + (inStore ? "InStoreOnly" : available ? offered.catalog?.saleType === "preorder" ? "PreOrder" : "InStock" : "OutOfStock") } : {}) } } : {}) };
   const publicationLabels = { publisher: "Publisher", format: "Format", writer: "Writer", artist: "Artist", coverArtist: "Cover artist", series: "Series", issueNumber: "Issue / volume", rating: "Rating", variantDescription: "Cover variant", numberOfPages: "Pages" };
   const specs = product.catalog?.specs || [];
   const publicationMarkup = specs.length ? '<dl class="ww-store-publication ww-store-specs">' + specs.map((spec) => '<dt>' + escapeStoreHtml(spec.label) + '</dt><dd>' + escapeStoreHtml(spec.value) + '</dd>').join("") + '</dl>'
@@ -1632,7 +1672,7 @@ async function serveCommerceProductPage(request, env, pathname) {
     + '<script type="application/ld+json">' + JSON.stringify(schema).replace(/</g, "\\u003c") + '</script>'
     : '<article class="ww-product-detail" data-ww-behavior="commerce-store" data-ww-product-detail data-ww-detail-layout="' + productImageLayout(product.catalog, snapshot.storeDisplay) + '"'
     + (mode === "shop" ? "" : ' data-ww-store-mode="' + mode + '"') + '>'
-    + '<h1>' + escapeStoreHtml(product.title) + '</h1>' + storePriceMarkup([product]) + (formattedDescription
+    + '<h1>' + escapeStoreHtml(product.title) + '</h1>' + storePriceMarkup([offered]) + (formattedDescription
       ? '<div class="ww-store-description ww-store-description--formatted">' + formattedDescription + '</div>'
       : '<p class="ww-store-description">' + escapeStoreHtml(product.description) + '</p>')
     + (image ? '<img class="ww-store-image" src="' + escapeStoreHtml(image) + '" alt="' + escapeStoreHtml(product.title) + '" loading="eager">' : '')
@@ -1650,7 +1690,7 @@ async function serveCommerceProductPage(request, env, pathname) {
   const pageDescription = search.description
     || (sharedStoreDescription(commerceSnapshotCache.raw, product) ? namedDescription(product.title, product.description) : product.description);
   return commercePage(product.title || "Product", main, env, new URL(request.url), pageDescription, searchTitle,
-    themed ? { themed: true, bodyClasses: STORE_PRODUCT_TEMPLATE.bodyClasses || [] } : {});
+    { image: schema.image[0] || "", ...(themed ? { themed: true, bodyClasses: STORE_PRODUCT_TEMPLATE.bodyClasses || [] } : {}) });
 }
 
 // A product's reviews file, reviews/<file>.json beside the shop's other files: its newest published reviews (up to 100),
@@ -1817,7 +1857,7 @@ async function serveCommerceShop(env, url) {
     const key = row.sourceKey || row.id;
     groups.set(key, [...(groups.get(key) || []), row]);
   }
-  const cards = [...groups.values()].map((rows) => storeCardMarkup(rows, snapshot.storeDisplay, snapshot.collectionTimeZone)).join("");
+  const cards = [...groups.values()].map((rows) => storeCardMarkup(rows, snapshot.storeDisplay, snapshot.collectionTimeZone, shopCanSell(snapshot))).join("");
   // Menu links open filtered views; paging keeps the filter, and the page says which one it is.
   const pageLink = (number) => { const next = new URLSearchParams(url.search); next.delete("view"); next.set("page", String(number)); return '?' + escapeStoreHtml(next.toString()); };
   const pagination = page.pagination?.pages > 1 ? '<nav class="ww-store-pagination" aria-label="Product pages">'
@@ -2016,7 +2056,7 @@ function storeImageSource(product, width) {
   return (image.startsWith("/") && !image.startsWith("//")) || image.startsWith("https://") ? image : "";
 }
 
-function storeCardMarkup(rows, display, timeZone) {
+function storeCardMarkup(rows, display, timeZone, canSell = true) {
   const { cards, parts, details } = storeCardLayout(display);
   const product = rows[0];
   const href = escapeStoreHtml(product.sourcePath || "/shop/");
@@ -2037,6 +2077,11 @@ function storeCardMarkup(rows, display, timeZone) {
   const owned = Boolean(cards);
   const dates = parts.includes("dates") ? productOrderDates(product.catalog, timeZone, "en-US") : {};
   const closed = rows.every((row) => row.orderingClosed);
+  // Why it cannot be bought. "Coming soon" is a promise, so a shop that cannot take an order yet says it only of a product
+  // with a release date ahead, and otherwise what the store's own script says (commerce-store-runtime.mjs).
+  const waiting = closed && parts.includes("dates") ? "Pre-orders closed."
+    : canSell || Date.parse(product.catalog?.releaseAt || "") > Date.now() ? "Coming soon"
+    : rows.every((row) => row.catalog?.inStoreOnly === true) ? "Available in our shop." : "Not available for purchase yet.";
   const dateLine = dates.cutoff || dates.release ? '<p class="ww-store-dates">'
     + (dates.cutoff ? '<span>Order by: ' + escapeStoreHtml(dates.cutoff) + (closed ? ' (closed)' : '') + '</span>' : '')
     + (dates.release ? '<span>Release: ' + escapeStoreHtml(dates.release) + '</span>' : '') + '</p>' : '';
@@ -2049,7 +2094,7 @@ function storeCardMarkup(rows, display, timeZone) {
     + (image ? '<img class="ww-store-image" src="' + escapeStoreHtml(image) + '" alt="' + title + '" loading="lazy">' : storeBlankPicture())
     + '</a><h2 class="ww-store-title"><a href="' + href + '">' + title + '</a></h2>' + storeRatingMarkup(product) + dateLine + detailLines + (!cards || parts.includes("price") ? storePriceMarkup(rows) : '')
     + (parts.includes("summary") && product.summary ? '<p class="ww-store-summary">' + escapeStoreHtml(product.summary) + '</p>' : '')
-    + (buyable ? (owned ? '' : '<a class="ww-store-link" href="' + href + '">View details</a>') : '<p class="ww-store-status">' + (closed && parts.includes("dates") ? 'Pre-orders closed.' : 'Coming soon') + '</p>')
+    + (buyable ? (owned ? '' : '<a class="ww-store-link" href="' + href + '">View details</a>') : '<p class="ww-store-status">' + waiting + '</p>')
     + '</article>';
 }
 
@@ -2095,6 +2140,8 @@ async function handleStoreCheckout(request, env, url) {
       siteId: CONTACT_SITE_ID,
       siteOrigin: url.origin,
       checkoutKey: parsed.body.checkoutKey,
+      // The checkout this cart was in before the shopper changed it, closed so its stock is theirs again.
+      replacesKey: parsed.body.replacesKey,
       embedded: parsed.body.embedded === true,
       items: parsed.body.items,
       shippingQuoteId: parsed.body.shippingQuoteId,
@@ -2654,8 +2701,9 @@ const { serveOrderHistoryPage, proxyOrderHistory, addOrderHistoryNavigation } = 
   }
   return { serveOrderHistoryPage, proxyOrderHistory, addOrderHistoryNavigation };
 })({ readCommerceSnapshot, escapeStoreHtml, siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN });
-const { serveShippingPlanPage, proxyShippingPlan, shippingPlanSession } = (function createShippingPlanRuntime({ readCommerceSnapshot, escapeStoreHtml, siteId, siteName, platformOrigin }) {
+const { serveShippingPlanPage, proxyShippingPlan, shippingPlanSession } = (function createShippingPlanRuntime({ readCommerceSnapshot, commercePage, siteId, platformOrigin }) {
   const privateHeaders = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow", "x-content-type-options": "nosniff" };
+  const PAGE_POLICY = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https:; font-src 'self' data: https:; img-src 'self' data: https:; connect-src 'self' https://*.supabase.co; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
   const enabled = snapshot => snapshot?.enabled && snapshot.shippingPlans?.enabled === true;
   const sessionPattern = /^__Host-ww-ship-session=([a-f0-9]{64})$/;
   // Checkout passes the plan session along so a member's order ships with their plan instead of paying shipping now.
@@ -2668,14 +2716,20 @@ const { serveShippingPlanPage, proxyShippingPlan, shippingPlanSession } = (funct
     if (!enabled(await readCommerceSnapshot(env))) return new Response("Not found", { status: 404, headers: privateHeaders });
     const original = await env.ASSETS.fetch(new Request(new URL("/shipping-plan/index.html", request.url)));
     if (original.ok) return new Response("The existing shipping-plan page needs a route review before shipping plans can be offered.", { status: 409, headers: privateHeaders });
-    const html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Shipping plan | ' + escapeStoreHtml(siteName)
-      + '</title><meta name="robots" content="noindex,nofollow"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/order-history.css"><link rel="stylesheet" href="/shipping-plan.css"><script src="/shipping-plan.js" defer></script></head><body class="ww-orders-body"><header class="ww-orders-header"><a href="/">'
-      + escapeStoreHtml(siteName) + '</a><a href="/shop/">Store</a></header><main class="ww-order-history ww-shipping-plan" data-ww-shipping-plan><h1>Shipping plan</h1><p role="status">Loading...</p><noscript>JavaScript is required to open your shipping plan.</noscript></main></body></html>';
-    return new Response(request.method === "HEAD" ? null : html, { headers: { ...privateHeaders, "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" } });
+    // The website's own page, as the cart is: its header, footer, letters and colours around the plan.
+    const main = '<link rel="stylesheet" href="/shipping-plan.css"><section class="ww-ship" data-ww-shipping-plan><h1>Shipping plan</h1><p role="status">Loading…</p>'
+      + '<noscript>Turn on JavaScript to open your shipping plan.</noscript></section><script src="/shipping-plan.js" defer></script>';
+    const page = await commercePage("Shipping plan", main, env, new URL(request.url));
+    // An emailed link's key is in this page's address, and a customer's orders are on it, so none of the scripts a website may
+    // carry from elsewhere (its statistics, its ads) runs here. Its pictures, letters and styles do.
+    const headers = new Headers(page.headers);
+    for (const [name, value] of Object.entries({ ...privateHeaders, "content-security-policy": PAGE_POLICY })) headers.set(name, value);
+    if (request.method === "HEAD") page.body?.cancel().catch(() => {});
+    return new Response(request.method === "HEAD" ? null : page.body, { status: page.status, headers });
   }
   async function proxyShippingPlan(request, env) {
     const url = new URL(request.url), action = url.pathname.split("/").filter(Boolean).at(-1);
-    const methods = { status: "GET", request: "POST", redeem: "POST", accept: "POST", card: "POST", logout: "POST" };
+    const methods = { status: "GET", link: "POST", request: "POST", redeem: "POST", accept: "POST", card: "POST", logout: "POST" };
     if (!methods[action] || request.method !== methods[action]) return Response.json({ error: "Method not allowed." }, { status: 405, headers: privateHeaders });
     if (request.method === "POST" && (request.headers.get("origin") !== url.origin || !/^application\/json(?:;|$)/i.test(request.headers.get("content-type") || ""))) return Response.json({ error: "Use this website to open your shipping plan." }, { status: 403, headers: privateHeaders });
     if (!env.CONTACT_ACTOR_RATE || !env.CONTACT_SITE_RATE) return Response.json({ error: "Shipping plans are temporarily unavailable." }, { status: 503, headers: privateHeaders });
@@ -2703,9 +2757,9 @@ const { serveShippingPlanPage, proxyShippingPlan, shippingPlanSession } = (funct
     const destination = new URL("/api/shipping-plan/" + action, platformOrigin);
     destination.searchParams.set("siteId", siteId); destination.searchParams.set("siteOrigin", url.origin);
     if (action === "status" && /^cs_[A-Za-z0-9_]{1,200}$/.test(url.searchParams.get("setup") || "")) destination.searchParams.set("setup", url.searchParams.get("setup"));
-    const session = shippingPlanSession(request);
+    const session = shippingPlanSession(request), account = request.headers.get("authorization");
     try {
-      const upstream = await fetch(destination, { method: request.method, redirect: "manual", headers: { accept: "application/json", "content-type": "application/json", origin: url.origin, ...(session ? { cookie: "__Host-ww-ship-session=" + session } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(20000) });
+      const upstream = await fetch(destination, { method: request.method, redirect: "manual", headers: { accept: "application/json", "content-type": "application/json", origin: url.origin, ...(session ? { cookie: "__Host-ww-ship-session=" + session } : {}), ...(account ? { authorization: account } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(20000) });
       // Workers throw on the redirect mode "error" before anything is sent, so a redirect is not followed. It is refused here
       // instead, which keeps the cookie and body from travelling to a second address.
       if (upstream.type === "opaqueredirect" || (upstream.status >= 300 && upstream.status < 400)) { await upstream.body?.cancel().catch(() => {}); throw new Error("redirect"); }
@@ -2716,7 +2770,7 @@ const { serveShippingPlanPage, proxyShippingPlan, shippingPlanSession } = (funct
     } catch { return Response.json({ error: "Shipping plans are temporarily unavailable." }, { status: 503, headers: privateHeaders }); }
   }
   return { serveShippingPlanPage, proxyShippingPlan, shippingPlanSession };
-})({ readCommerceSnapshot, escapeStoreHtml, siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN });
+})({ readCommerceSnapshot, commercePage, siteId: CONTACT_SITE_ID, platformOrigin: COMMERCE_PLATFORM_ORIGIN });
 const { serveReviewPage, proxyReview } = (function createReviewRuntime({ escapeStoreHtml, siteId, siteName, platformOrigin, formCheck }) {
   // no-transform: Cloudflare adds nothing to these answers either (its analytics beacon, which the page's policy refuses).
   const privateHeaders = { "cache-control": "no-store, no-transform", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow", "x-content-type-options": "nosniff" };
@@ -2967,7 +3021,9 @@ async function siteIconSettings(env) {
   siteIconCache = { at: Date.now(), value };
   return value;
 }
-// The brand kit's picture for shared links (docs/brand-kit-plan.md): a page with no og:image of its own gets it.
+// The brand kit's picture for shared links (docs/brand-kit-plan.md): a page with no og:image of its own gets it. One the
+// owner chose is also the home page's, and takes the place of any the build picked by itself (data-ww-auto,
+// scripts/get-found/seo-complete.mjs).
 let siteBrandCache = null;
 async function siteBrandSettings(env) {
   if (siteBrandCache && Date.now() - siteBrandCache.at < 60000) return siteBrandCache.value;
@@ -3060,7 +3116,9 @@ function withSiteIcon(handler) {
       const settings = await siteIconSettings(env);
       const chosen = Boolean(settings && settings.mediaPath);
       const version = encodeURIComponent(String((settings && settings.updatedAt) || "1"));
-      const share = siteSharePath(await siteBrandSettings(env));
+      const brand = await siteBrandSettings(env);
+      const share = siteSharePath(brand);
+      const ownerShare = Boolean(share) && brand.share.source === "owner";
       const shareUrl = share ? url.origin + "/images/" + share.split("/").map(encodeURIComponent).join("/") + "?w=1200" : "";
       let hasIcon = false;
       let hasShare = false;
@@ -3070,6 +3128,7 @@ function withSiteIcon(handler) {
           if (chosen) element.remove(); else hasIcon = true;
         } })
         .on('meta[property="og:image"], meta[name="twitter:image"]', { element(element) {
+          if (ownerShare && (url.pathname === "/" || element.getAttribute("data-ww-auto") !== null)) element.setAttribute("content", shareUrl);
           if (String(element.getAttribute("content") || "").trim()) hasShare = true;
         } })
         .on("head", { element(element) {
@@ -3238,7 +3297,8 @@ const siteRequestHandler = {
       }
       return sitemap;
     }
-    if (url.pathname === "/site-manifest.json") {
+    // The file store decodes an address, so /site%2Dmanifest.json is the same file and gets the same answer.
+    if (isPageListAddress(url.pathname)) {
       return addCommerceRoutesToManifest(
         await env.ASSETS.fetch(new Request(new URL("/site-manifest.json", url.origin), request)), env
       );
@@ -3260,7 +3320,7 @@ const siteRequestHandler = {
     // it in a header costs nothing: the HTML is not parsed or rewritten.
     // A copied form never asks for card or bank details, even on a page built before the rule (contact-form-lib.mjs).
     const response = withNewsTick(withoutPaymentQuestions(withManagedFormCheck(
-      await addOrderHistoryNavigation(await addCommerceNavigation(await env.ASSETS.fetch(request), env), env), env, request
+      await addOrderHistoryNavigation(await addCommerceNavigation(await env.ASSETS.fetch(request), env, url), env), env, request
     )), () => newsTickOffered(env));
     const type = response.headers.get("content-type") || "";
     if (response.status === 404) return missingPage(request, env, url, response);
@@ -3564,7 +3624,7 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
   config: SHOP_COLLECTION_CONFIG, readCommerceSnapshot, escapeStoreHtml, commercePage, shopMenuGroups,
   projectShopCatalog, shopCollectionIndex, shopMenuFilter, resolveShopCollection, legacycommerceRoutes,
   legacyaddCommerceNavigation, legacyaddCommerceRoutesToManifest, legacyaddCommerceRoutesToSitemap, storeBannerColorRules,
-  freeShippingFrom, freeShippingMoney,
+  freeShippingFrom, freeShippingMoney, storeFiles = "", productDescriptionHtml = null,
   shopTheme = null, renderProductCardList = null, missingPage = null
 }) {
   // A page's menus and links count the shop's products many times over; each count is worked out once per published
@@ -3602,6 +3662,45 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
   };
   const totalOf = (snapshot, params) => remembered(snapshot, "total " + params.toString(), () => projectShopCatalog(snapshot, params).pagination?.total);
   const indexOf = snapshot => remembered(snapshot, "index", () => shopCollectionIndex(snapshot, SHOP_COLLECTION_CONFIG));
+  // The descriptions the shop keeps for its collections (public/commerce/shop-collection-descriptions.js), in a file of
+  // their own that is read only for a collection's page and once for each version the shop's settings name; a shop with
+  // none names no version, and nothing is read. One collection's entry, or null.
+  let descriptions = { version: "", byPath: new Map() };
+  const addressOf = (path) => { let text = String(path || ""); try { text = decodeURI(text); } catch { /* as it was sent */ } return text.replace(/\/+$/, "") + "/"; };
+  async function collectionDescription(snapshot, env, path) {
+    const version = snapshot?.enabled ? String(snapshot.collectionDescriptions || "") : "";
+    if (!version || !storeFiles || !env?.MEDIA) return null;
+    let read = descriptions;
+    if (read.version !== version) {
+      const object = await env.MEDIA.get(storeFiles + "collections.json").catch(() => null);
+      let file = null;
+      try { file = object ? JSON.parse(await object.text()) : null; } catch { file = null; }
+      if (!Array.isArray(file?.descriptions)) return null;
+      read = { version: String(file.version || ""), byPath: new Map(file.descriptions.map((entry) => [addressOf(entry.path), entry])) };
+      descriptions = read;
+    }
+    return read.byPath.get(addressOf(path)) || null;
+  }
+  // As a product's description is shown: the formatting it came with while its words are the ones it came with, else
+  // its words with their line breaks.
+  const descriptionMarkup = (entry) => {
+    const html = entry?.html && productDescriptionHtml ? productDescriptionHtml(entry.text, { html: entry.html, text: entry.text }) : "";
+    return html ? '<div class="ww-store-description ww-store-description--formatted ww-collection-description">'+html+'</div>'
+      : entry?.text ? '<p class="ww-store-description ww-collection-description">'+escapeStoreHtml(entry.text)+'</p>' : "";
+  };
+  // The letters and digits of a text, to tell whether a page already says it.
+  const lettersOf = (text) => String(text || "").replace(/&(?:#\d+|#x[\da-f]+|[a-z]+);/gi, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  const says = new Map();
+  async function ownPageSays(env, path, entry, version) {
+    const key = path + " " + version;
+    if (!says.has(key)) {
+      if (says.size > 200) says.clear();
+      const own = env?.ASSETS ? await env.ASSETS.fetch(new Request(new URL(path, "https://site.invalid"))).catch(() => null) : null;
+      const page = own?.ok ? (await own.text()).replace(/<(script|style|template|head)\b[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ") : "";
+      says.set(key, lettersOf(page).includes(lettersOf(entry.text)));
+    }
+    return says.get(key);
+  }
   async function serveManagedShopCollection(request, env) {
     const url = new URL(request.url);
     const snapshot = await readCommerceSnapshot(env);
@@ -3668,11 +3767,17 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
     const modeAttribute = mode === "shop" ? "" : ' data-ww-store-mode="'+mode+'"';
     const rows = [...listing.sourceProducts || [], ...listing.products || []];
     const themed = theme && rows.length ? renderProductCardList(theme, rows.map(row => [row]), { mode }) : "";
-    if (themed) return commercePage(group.title, '<section class="ww-product-section"><h1>'+escapeStoreHtml(group.title)+'</h1><div data-ww-behavior="commerce-store" data-ww-product-list data-ww-product-cards'+(theme.controls ? ' data-ww-product-controls' : '')+(pageSize ? ' data-ww-product-page-size="'+pageSize+'"' : '')+' '+attributes+modeAttribute+' aria-live="polite">'+themed+'</div></section>',env,url);
-    return commercePage(group.title, '<section class="ww-product-section"><h1>'+escapeStoreHtml(group.title)+'</h1><p>'+listing.pagination.total+(listing.pagination.total === 1 ? ' product' : ' products')+'</p><div data-ww-behavior="commerce-store" data-ww-product-list '+attributes+modeAttribute+' aria-live="polite"><div class="ww-store-grid">'+cards+'</div></div></section>',env,url);
+    // The collection's own description stands under its name, and is what a search result says of the page.
+    const described = group.kind === "category" ? await collectionDescription(snapshot, env, match.path) : null;
+    const about = descriptionMarkup(described);
+    const summary = String(described?.text || "").replace(/\s+/g, " ");
+    if (themed) return commercePage(group.title, '<section class="ww-product-section"><h1>'+escapeStoreHtml(group.title)+'</h1>'+about+'<div data-ww-behavior="commerce-store" data-ww-product-list data-ww-product-cards'+(theme.controls ? ' data-ww-product-controls' : '')+(pageSize ? ' data-ww-product-page-size="'+pageSize+'"' : '')+' '+attributes+modeAttribute+' aria-live="polite">'+themed+'</div></section>',env,url,summary);
+    return commercePage(group.title, '<section class="ww-product-section"><h1>'+escapeStoreHtml(group.title)+'</h1>'+about+'<p>'+listing.pagination.total+(listing.pagination.total === 1 ? ' product' : ' products')+'</p><div data-ww-behavior="commerce-store" data-ww-product-list '+attributes+modeAttribute+' aria-live="polite"><div class="ww-store-grid">'+cards+'</div></div></section>',env,url,summary);
   }
 
-  async function rewriteShopCollectionLinks(response, env) {
+  // `url` is the address asked for, given only for the website's own pages: a page of its own that lists a collection
+  // shows the description the shop keeps for it too.
+  async function rewriteShopCollectionLinks(response, env, url = null) {
     if (!response.ok || !String(response.headers.get("content-type") || "").includes("text/html") || typeof HTMLRewriter === "undefined") return response;
     const snapshot = await readCommerceSnapshot(env);
     if (!snapshot?.enabled) return response;
@@ -3690,6 +3795,12 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
     const bannerMarkup = banners.length ? '<aside class="ww-store-announcements" aria-label="Store announcements">'+banners.map(banner=>'<div class="ww-store-announcement" data-ww-banner-index="'+banner.position+'" data-tone="'+escapeStoreHtml(banner.tone)+'"'+(banner.freeShipping === true ? ' data-ww-free-shipping="'+shipsFreeFrom+'" data-ww-free-shipping-currency="'+shipsFreeCurrency+'" data-ww-store-site="'+escapeStoreHtml(snapshot.siteId || "")+'"' : '')+'><span'+(banner.freeShipping === true ? ' aria-live="polite"' : '')+'>'+escapeStoreHtml(bannerWords(banner))+'</span>'+(banner.href?'<a href="'+escapeStoreHtml(banner.href)+'">'+escapeStoreHtml(banner.linkLabel || 'Learn more')+'</a>':'')+'</div>').join('')+'</aside>' : '';
     // Each banner's own colours, kept readable: one saved before colours were checked is corrected here.
     const bannerColors = storeBannerColorRules(banners);
+    const ownPath = url ? addressOf(url.pathname) : "";
+    const described = ownPath ? await collectionDescription(snapshot, env, ownPath) : null;
+    // A copied page marks its own description (data-ww-collection-description). It stays as the page wrote it until the
+    // owner changes or clears it in the shop. On a page with no mark, the shop's words go over the list, unless the page
+    // already says them.
+    let describedHere = !described?.text || await ownPageSays(env, ownPath, described, String(snapshot.collectionDescriptions));
     let headerFound = false, contentStarted = false, headerEnded = false, bannersAfterBars = false;
     let hasMenu = false, storeNavigation = false;
     const STORE_PATH = /^\/(?:shop|collections|categories|products)(?:\/|$)/;
@@ -3707,6 +3818,16 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
     const rewritten = new HTMLRewriter()
       .on("head",{element(element){if(banners.length)element.append('<style>.ww-store-announcements{display:grid;position:relative;z-index:2}.ww-store-announcement{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:.5rem 1rem;padding:.7rem 1.25rem;text-align:center;background:#213e52;color:#fff;font-size:.95rem;line-height:1.5}.ww-store-announcement[data-tone="neutral"]{background:#eef2f4;color:#243542}.ww-store-announcement[data-tone="warm"]{background:#f2e4c8;color:#41331d}.ww-store-announcement a{color:inherit;font-weight:600;text-decoration:underline;text-underline-offset:.2em}'+bannerColors+'</style>',{html:true});}})
       .on("main,article",{element(){contentStarted=true;}})
+      .on("[data-ww-collection-description]",{element(element){
+        if(!described)return;
+        describedHere=true;
+        if(described.source==="copy")return;
+        const markup=descriptionMarkup(described);
+        if(markup)element.setInnerContent(markup,{html:true});else element.remove();}})
+      .on("[data-ww-product-list]",{element(element){
+        if(describedHere||addressOf(element.getAttribute("data-ww-product-category"))!==ownPath)return;
+        describedHere=true;
+        element.before(descriptionMarkup(described),{html:true});}})
       .on("header",{element(element){if(headerFound || contentStarted)return;headerFound=true;if(element.hasAttribute("data-ww-source-header"))storeNavigation=true;
         // Announcements the old site showed above its header open the page (placement "above": Caley Cosmetics' pink
         // free-shipping bar, Dec 2026, came out under her header). Otherwise a source header's own bars come first and
@@ -3754,8 +3875,8 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
     const collections = (snapshot ? indexOf(snapshot) : shopCollectionIndex(snapshot, SHOP_COLLECTION_CONFIG)).map(group => ({path:group.path,name:group.title,purpose:"Managed shop collection"}));
     return [...new Map([...routes, ...collections].map(route => [route.path,route])).values()];
   }
-  async function addCommerceNavigation(response, env) {
-    return legacyaddCommerceNavigation(await rewriteShopCollectionLinks(response, env), env);
+  async function addCommerceNavigation(response, env, url = null) {
+    return legacyaddCommerceNavigation(await rewriteShopCollectionLinks(response, env, url), env);
   }
   async function addCommerceRoutesToManifest(response, env) {
     const updated = await legacyaddCommerceRoutesToManifest(response, env);
@@ -3795,6 +3916,8 @@ const { serveManagedShopCollection, commerceRoutes, addCommerceNavigation,
       projectShopCatalog, shopCollectionIndex, shopMenuFilter, resolveShopCollection, legacycommerceRoutes,
       legacyaddCommerceNavigation, legacyaddCommerceRoutesToManifest, legacyaddCommerceRoutesToSitemap, storeBannerColorRules,
       freeShippingFrom, freeShippingMoney,
+      storeFiles: typeof STORE_FILES_PREFIX === "undefined" ? "" : STORE_FILES_PREFIX,
+      productDescriptionHtml: typeof productDescriptionHtml === "function" ? productDescriptionHtml : null,
       shopTheme: typeof STORE_SHOP_THEME === "undefined" ? null : STORE_SHOP_THEME,
       renderProductCardList: typeof renderProductCardList === "function" ? renderProductCardList : null,
       missingPage: typeof missingPage === "function" ? missingPage : null

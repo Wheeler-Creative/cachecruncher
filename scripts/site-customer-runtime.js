@@ -1,6 +1,6 @@
 // This module ships with customer Workers. Private data stays behind the platform API.
 import { composeCollectionPage } from './collection-pages-site.js';
-import { passSourceOf } from './lead-source-site.js';
+import { LEAD_SOURCE_HEADER, passSourceOf, readSource } from './lead-source-site.js';
 // 5 (2026-10-22): the website answers booking partners at its own address, /_booking-api/booking/v1 (partnerApiRoute).
 // 6 (2026-10-23): the website serves its own web app at /_app/ when it is on the Web App tier (webAppRoute).
 // 7 (2026-10-23): the web app takes file uploads (a CV) and hands files back (/_app/api/upload, /_app/api/file).
@@ -25,9 +25,17 @@ export const CUSTOMER_RUNTIME_VERSION = 13;
 // booking page; 2 the booking page in the website's own look and the pages' booking places; 3 the seat map modules the
 // booking page loads for an event with assigned seats (scheduler/seat-map.js, scheduler/seat-picker.js); 5 the booking page's words
 // in the website's language (booking.words.js, data-ww-lang, /<language>/_booking/) and the switched-off page that says how to
-// book. The platform asks a website below the current version to update itself the first time bookings are saved
+// book; 6 the free dates and price of one service on the website's own page about it (booking-box.js, addBookingBox in
+// site-content-worker.js). The platform asks a website below the current version to update itself the first time bookings are saved
 // (src/worker.js ensureRuntime).
-export const SCHEDULER_RENDER_VERSION = 5;
+export const SCHEDULER_RENDER_VERSION = 6;
+// A page's address as bookings know it, the same however the page was reached: decoded, with no trailing slash and no
+// index.html. A service names its page by it (site_schedule_resources.page_path), and the website matches its pages by it.
+export function bookingPageKey(path) {
+  let key = String(path || '');
+  try { key = decodeURI(key); } catch { /* an address that does not decode is matched as it stands */ }
+  return key.replace(/\/index\.html?$/i, '/').replace(/\/+$/, '') || '/';
+}
 const privateHeaders = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-robots-tag': 'noindex, nofollow', 'x-content-type-options': 'nosniff' };
 const escape = text => String(text).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const origins = ['https://jaybirddigital.com', 'https://dev.jaybirddigital.com', 'https://wheelerswebsites-staging.jaybirddigital.workers.dev'];
@@ -37,10 +45,10 @@ const origins = ['https://jaybirddigital.com', 'https://dev.jaybirddigital.com',
 // the website would answer 404 for the import and break sign-in and booking until it updated. Put shared code into a file
 // that is already here (the clock helpers are in scheduler-ui.js for this reason). scripts/scheduler/served-assets.test.mjs
 // pins today's list and fails on such an import. A file that is new (booking.words.js, render version 5) is loaded by the
-// served files only with a dynamic import() that falls back when the website answers 404 (public/booking.js loadWords).
+// served files only with a dynamic import() that falls back when the website answers 404 (public/booking-ui.js pageWords).
 const assets = new Set(['customer-account.js', 'customer-account.css', 'customer-documents.js', 'member-door.js', 'member-door.css', 'member-door.words.js', 'customer-session.js', 'customer-login.js', 'guest-auth.js', 'vendor/supabase-js.mjs', 'scheduler-ui.js', 'booking.js', 'booking-ui.js', 'booking.css',
   'booking-site.css', 'scheduler-intake.js', 'scheduler-policy.js', 'scheduler-policy-rules.js', 'scheduler.css', 'portal.css', 'jaybird-logo.png', 'scheduler/seat-map.js', 'scheduler/seat-picker.js', 'scheduler/seat-map.css',
-  'booking.words.js']);
+  'booking.words.js', 'booking-box.js']);
 // ── Booking partners at the website's own address ──────────────────────────────────────────────────────────────────
 // An outside booking channel (docs/booking-partner-api.md) may call the platform's /booking/v1 or, with the same paths and
 // the same key, the property's own address: https://<website>/_booking-api/booking/v1/... . This hands the call to the
@@ -333,8 +341,9 @@ export function accountPageStart(siteId) {
     + `}catch(x){}})();`;
   return ACCOUNT_CHAIN.map((name) => `<link rel="modulepreload" href="/_account/assets/${name}">`).join('') + `<script>${script}</script>`;
 }
-function privatePage(composed, { head = false } = {}) {
+function privatePage(composed, { head = false, referrer = privateHeaders['referrer-policy'] } = {}) {
   const headers = new Headers(composed.headers); for (const [key, value] of Object.entries(privateHeaders)) headers.set(key, value);
+  headers.set('referrer-policy', referrer);
   headers.delete('content-security-policy');
   headers.set('content-security-policy', ACCOUNT_CSP);
   return new Response(head ? null : composed.body, { headers });
@@ -432,7 +441,9 @@ function bookingPage(home, html, { siteId, accounts, origin, path, head, schedul
     + '</section>';
   const headHtml = '<meta name="robots" content="noindex,nofollow"><link rel="stylesheet" href="/_account/assets/customer-account.css"><link rel="stylesheet" href="/_account/assets/booking.css">'
     + words + headScript;
-  return privatePage(withLanguage(composeCollectionPage(home, { head: headHtml, body }, { title: offWord(lang, 'Book'), origin, canonical: new URL(path, origin).href, keepMain: true }), lang), { head });
+  // Its own calls say which page made them (callingLanguage); no other website is told. A booking's link has its key after the #,
+  // which a browser never sends.
+  return privatePage(withLanguage(composeCollectionPage(home, { head: headHtml, body }, { title: offWord(lang, 'Book'), origin, canonical: new URL(path, origin).href, keepMain: true }), lang), { head, referrer: 'same-origin' });
 }
 // The page's <html lang>: the language the words are in, not the home page's it borrowed its frame from.
 const withLanguage = (response, lang) => {
@@ -442,6 +453,14 @@ const withLanguage = (response, lang) => {
   if (/text\/html/i.test(type) && !/charset/i.test(type)) headers.set('content-type', 'text/html; charset=utf-8');
   return new Response(written.body, { status: written.status, headers });
 };
+const bookingPrefix = (path, languagePrefixes) => (Array.isArray(languagePrefixes) ? languagePrefixes : []).find(code => typeof code === 'string' && code && (path === `/${code}/_booking` || path === `/${code}/_booking/`)) || '';
+// The language of the booking page a call came from, for the emails about the booking (src/scheduler/notice-words.js): the page is
+// the call's own Referer, else the page the visit's source names. One that names no page is in the website's main language.
+function callingLanguage(request, origin, language, languagePrefixes) {
+  let page = '';
+  try { const from = new URL(request.headers.get('referer') || ''); if (from.origin === origin) page = from.pathname; } catch { /* no page to read */ }
+  return bookingLanguage(bookingPrefix(page || readSource(request.headers.get(LEAD_SOURCE_HEADER) || '')?.page || '', languagePrefixes), language);
+}
 // `snapshot` is the customer-accounts snapshot (customerAccountSnapshot), `scheduler` the bookings one
 // (site-content-worker.js schedulerSnapshot). Either lets the website serve the booking page, its assets and the
 // guest booking API; the account pages and the account API need accounts.
@@ -500,12 +519,12 @@ export async function customerAccountRoute(request, env, { siteId, snapshot, sch
       // The connecting address rides along as advice for the platform's request budgets (it is never a security bound).
       const client = String(request.headers.get('cf-connecting-ip') || '').slice(0, 60);
       const upstream = await fetch(destination, { method: request.method, redirect: 'manual', headers: { 'content-type': 'application/json', accept: 'application/json', origin: url.origin,
-        ...(client ? { 'x-ww-client-ip': client } : {}), ...(action === 'bookings' ? passSourceOf(request) : {}), ...(request.headers.get('authorization') ? { authorization: request.headers.get('authorization') } : {}) }, ...(body ? { body } : {}), signal: AbortSignal.timeout(20000) });
+        ...(client ? { 'x-ww-client-ip': client } : {}), ...(action === 'bookings' ? { ...passSourceOf(request), 'x-ww-language': callingLanguage(request, url.origin, language, languagePrefixes) } : {}), ...(request.headers.get('authorization') ? { authorization: request.headers.get('authorization') } : {}) }, ...(body ? { body } : {}), signal: AbortSignal.timeout(20000) });
       if (upstream.status >= 300 && upstream.status < 400) { await upstream.body?.cancel(); return reply('Your account is temporarily unavailable.', 503); }
       return new Response(upstream.body, { status: upstream.status, headers: { ...privateHeaders, 'content-type': 'application/json; charset=utf-8' } });
     } catch { return reply('Your account is temporarily unavailable.', 503); }
   }
-  const prefix = (Array.isArray(languagePrefixes) ? languagePrefixes : []).find(code => typeof code === 'string' && code && (path === `/${code}/_booking` || path === `/${code}/_booking/`)) || '';
+  const prefix = bookingPrefix(path, languagePrefixes);
   const booking = /^\/_booking\/?$/.test(path) || Boolean(prefix);
   const account = /^\/_account(?:\/(?:stays|reservations|events|purchases|documents|callback|guests|membership|history|apply|invitation|(?:dates|reply|statement)(?:\/[A-Za-z0-9_-]{1,80})?))?\/?$/.test(path) || /^\/_guest-account\/?$/.test(path);
   if (!booking && !account) return null;

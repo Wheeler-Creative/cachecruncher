@@ -103,13 +103,13 @@ function describe(page, html, siteName) {
   return { title, summary };
 }
 
-// GET /documents/<slug>/ -> the page, drawn inside the website's home page; null for any other address or a slug the
-// list does not have (the website's own page, or its not-found page, answers then).
+// GET /documents/<slug>/ -> the page, drawn inside the website's home page; without the closing slash, sent to it. Null
+// for any other address or a slug the list does not have (the website's own page, or its not-found page, answers then).
 // options: { readBody(slug) -> html, shell() -> the home page's Response, language, siteName }
 export async function servePdfPage(request, index, { readBody, shell, language = "en", siteName = "" } = {}) {
   if (!["GET", "HEAD"].includes(request.method)) return null;
   const url = new URL(request.url);
-  const match = /^\/documents\/([^/]+)\/$/.exec(url.pathname);
+  const match = /^\/documents\/([^/]+)(\/?)$/.exec(url.pathname);
   if (!match) return null;
   let slug = "";
   try { slug = decodeURIComponent(match[1]); } catch { return null; }
@@ -119,6 +119,10 @@ export async function servePdfPage(request, index, { readBody, shell, language =
   const own = shell ? await Promise.resolve().then(() => shell(url.pathname)).catch(() => null) : null;
   if (own?.ok && (own.headers.get("content-type") || "").includes("text/html")) return own;
   await own?.body?.cancel?.();
+  // Typed or shared without its closing slash: sent to the page, as the website sends its own pages. An address the
+  // website itself sends somewhere stays the website's.
+  if (!match[2]) return own?.status >= 300 && own.status < 400 ? null
+    : new Response(null, { status: 307, headers: { location: `${url.pathname}/${url.search}`, "cache-control": "no-store" } });
   const html = page.status === "unreadable" ? "" : await readBody(slug).catch(() => "");
   const fragment = pdfPageFragment(page, html, { language });
   const home = shell ? await Promise.resolve().then(() => shell("/")).catch(() => null) : null;

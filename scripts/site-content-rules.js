@@ -48,6 +48,7 @@
 //   removeAttribute(n)
 //   setInnerContent(t) replace children with text ({ html: true }: with markup)
 //   replace(html)      replace the element itself with markup
+//   onEndTag(fn)       called with the end tag, whose before(html) writes at the end of the element
 //
 // A transform may instead have text(value), given an element's whole text (a
 // script's JSON) and returning what replaces it.
@@ -64,7 +65,10 @@ export const CONTENT_VERSION = 1;
 // 6: the business's own listings (seo.sameAs) added to its structured data.
 // 7: a picture place nobody has filled is hidden from visitors (EMPTY_PICTURE_PLACE_CSS).
 // 8: an email or phone field that holds other words (holdsAddress) shows them, linked only where its own link says.
-export const CONTENT_RULES_VERSION = 8;
+// 9: a saved phone, email or web address replaces only the address it was saved over (`was`).
+// 10: line breaks typed into a long text (kind multiline) are drawn.
+// 11: a business with several locations: each one the owner confirmed (seo.locations) described in the structured data.
+export const CONTENT_RULES_VERSION = 11;
 
 export const EDIT_ATTRIBUTE = "data-ww-edit";
 export const KIND_ATTRIBUTE = "data-ww-kind";
@@ -360,6 +364,13 @@ export function inlineMarkup(value) {
     .replace(/\r?\n/g, "<br>");
 }
 
+// A long text's words with its line breaks drawn, and nothing else read as markup. A break followed by indentation is
+// how a page's file wraps a line, which older saves carried along, not one somebody typed.
+function lineMarkup(value) {
+  return trimmed(value).replace(/[ \t]*\r?\n[ \t]+/g, " ")
+    .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replace(/\r?\n/g, "<br>");
+}
+
 export const KINDS = Object.freeze({
   text: {
     editor: "text",
@@ -472,7 +483,8 @@ export function normalizeSeo(raw) {
   const sameAs = normalizeSameAs(raw.sameAs);
   // When Online presence last changed them, for its "Done for you" list.
   const sameAsAt = sameAs.length && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(String(raw.sameAsAt ?? "")) ? String(raw.sameAsAt) : "";
-  if (!googleMeta.length && !googleFile.length && !bing && !ga4 && !gtm && !pinterest && !facebook && !sameAs.length) return null;
+  const locations = normalizeLocations(raw.locations);
+  if (!googleMeta.length && !googleFile.length && !bing && !ga4 && !gtm && !pinterest && !facebook && !sameAs.length && !locations.length) return null;
   return {
     ...(googleMeta.length ? { googleMeta } : {}),
     ...(googleFile.length ? { googleFile } : {}),
@@ -482,7 +494,8 @@ export function normalizeSeo(raw) {
     ...(pinterest ? { pinterest } : {}),
     ...(facebook ? { facebook } : {}),
     ...(sameAs.length ? { sameAs } : {}),
-    ...(sameAsAt ? { sameAsAt } : {})
+    ...(sameAsAt ? { sameAsAt } : {}),
+    ...(locations.length ? { locations } : {})
   };
 }
 
@@ -569,6 +582,164 @@ export function withBusinessLinks(text, links) {
   return changed ? JSON.stringify(parsed).replace(/</g, "\\u003c") : text;
 }
 
+// ---- The business's locations ----------------------------------------------
+//
+// seo.locations: every place a business with more than one is found at, the main one included, as the owner confirmed
+// them (src/get-found/business-locations.js). A page that describes the business gains one entry for each location its
+// own structured data does not already describe; an entry of its own for a location stays, and only gains the phone or
+// hours it does not state. A business with one location has no list here, and its pages are served as before.
+const MAX_LOCATIONS = 25;
+const WEEKDAYS = Object.freeze(["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]);
+const CLOCK = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const DIRECTIONS = new Set(["n", "s", "e", "w", "ne", "nw", "se", "sw", "north", "south", "east", "west", "northeast", "northwest", "southeast", "southwest"]);
+const plainWords = (value) => String(value ?? "").toLocaleLowerCase("en").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/ı/g, "i").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const line = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+
+const ORDINALS = Object.freeze(["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]);
+// A numbered street's name: "2nd" and "Second" are both "2nd street"; "" for any other word.
+const ordinal = (word) => { const [, digits] = /^(\d+)(?:st|nd|rd|th)$/.exec(word) || []; return digits || (ORDINALS.includes(word) ? String(ORDINALS.indexOf(word) + 1) : ""); };
+
+const readPlace = (place) => {
+  const words = plainWords(place?.street).split(" ").filter(Boolean);
+  const at = words.findIndex((word) => /^\d/.test(word) && !ordinal(word));
+  const first = (list) => { const word = list.find((item) => ordinal(item) || (!/^\d/.test(item) && !DIRECTIONS.has(item))); return word && (ordinal(word) ? `${ordinal(word)} numbered` : word); };
+  return { number: words[at] || "", names: [first(words.slice(at + 1)), first(words)].filter(Boolean), whole: words.join(" "), city: plainWords(place?.city), postal: plainWords(place?.postal).split(" ")[0] };
+};
+// The house number an address has, "" for none: two addresses with different ones are never one place.
+export const houseNumber = (place) => readPlace(place).number;
+
+// Whether two addresses ({ street, city, postal }) are one place, however each is written: the same house number on a
+// street of the same first word (after the number, or before it: "Riverside Mall, 6001 Waco Dr", "Hauptstrasse 12"), in the
+// same town or postal code where both say. A numbered street's number is its name ("1st" is not "2nd"). The kind of street
+// and its direction are not compared, because one of the two often leaves them out. An address with no number compares whole.
+export function samePlace(one, other) {
+  const [a, b] = [readPlace(one), readPlace(other)];
+  if (!a.whole || !b.whole || a.number !== b.number) return false;
+  if (a.number ? !a.names.some((word) => b.names.includes(word)) : a.whole !== b.whole) return false;
+  if (a.city && b.city && a.city === b.city) return true;
+  if (a.postal && b.postal) return a.postal === b.postal;
+  return !(a.city && b.city);
+}
+
+// Opening hours as rows ({ day: 0 to 6 from Sunday, start: "10:00", end: "21:00" }); an end at or before the start runs
+// past midnight. Anything else is left out.
+export const normalizeOpenHours = (rows) => (Array.isArray(rows) ? rows : [])
+  .filter((row) => Number.isInteger(row?.day) && row.day >= 0 && row.day <= 6 && CLOCK.test(row.start) && CLOCK.test(row.end) && row.start !== row.end)
+  .map(({ day, start, end }) => ({ day, start, end })).sort((a, b) => a.day - b.day || a.start.localeCompare(b.start)).slice(0, 28);
+
+export function normalizeLocations(list) {
+  return (Array.isArray(list) ? list : []).slice(0, MAX_LOCATIONS).map((item) => {
+    const hours = normalizeOpenHours(item?.hours);
+    const url = String(item?.google ?? "").trim();
+    const parts = { street: line(item?.street, 240), city: line(item?.city, 80), region: line(item?.region, 80), postal: line(item?.postal, 15), country: /^[A-Z]{2}$/.test(item?.country) ? item.country : "" };
+    return {
+      id: /^[a-z0-9-]{1,40}$/.test(String(item?.id ?? "")) ? String(item.id) : "", name: line(item?.name, 120),
+      ...Object.fromEntries(Object.entries(parts).filter(([, value]) => value)),
+      ...(line(item?.telephone, 40) ? { telephone: line(item.telephone, 40) } : {}), ...(hours.length ? { hours } : {}),
+      ...(/^https:\/\//i.test(url) && sameAsKey(url) ? { google: url.slice(0, 500) } : {})
+    };
+  }).filter((item) => item.id && item.name && item.street);
+}
+
+const hoursData = (hours) => {
+  const days = new Map();
+  for (const { day, start, end } of hours || []) days.set(`${start}|${end}`, [...(days.get(`${start}|${end}`) || []), WEEKDAYS[day]]);
+  return [...days].map(([time, dayOfWeek]) => ({ "@type": "OpeningHoursSpecification", dayOfWeek, opens: time.split("|")[0], closes: time.split("|")[1] }));
+};
+const jsonEntries = (parsed) => [].concat(parsed || []).flatMap((entry) => [entry, ...(Array.isArray(entry?.["@graph"]) ? entry["@graph"] : [])]);
+
+// One page's structured data as it passes: `read` is given each script's text and returns it, with what a location's own
+// entry left out filled in; `rest` is the entries for the locations no script described, "" on a page about no business.
+export function locationData(locations, { origin = "" } = {}) {
+  const wanted = normalizeLocations(locations);
+  const said = new Set();
+  let business = null;
+  const placesOf = (address) => [].concat(address || []).filter((item) => item?.streetAddress)
+    .map((item) => ({ street: item.streetAddress, city: item.addressLocality, postal: item.postalCode }));
+  // The places a business says are its own: its address, and the places, departments and branches it lists.
+  const visit = (entry) => {
+    if (!entry || typeof entry !== "object") return false;
+    const here = placesOf(entry.address);
+    let changed = false;
+    for (const item of wanted) {
+      if (!here.some((place) => samePlace(place, item))) continue;
+      said.add(item.id);
+      // An entry that lists several addresses says nothing about which one a phone or an hour belongs to.
+      if (here.length !== 1 || !isBusinessEntry(entry)) continue;
+      if (item.telephone && !entry.telephone) { entry.telephone = item.telephone; changed = true; }
+      if (item.hours && !entry.openingHours && !entry.openingHoursSpecification) { entry.openingHoursSpecification = hoursData(item.hours); changed = true; }
+    }
+    for (const key of ["location", "department", "subOrganization", "branch"]) for (const part of [].concat(entry[key] || [])) changed = visit(part) || changed;
+    return changed;
+  };
+  return {
+    read(text) {
+      let parsed;
+      try { parsed = JSON.parse(String(text)); } catch { return text; }
+      let changed = false;
+      for (const entry of jsonEntries(parsed)) {
+        if (!isBusinessEntry(entry)) continue;
+        if (!business || (!business.address && entry.address)) business = entry;
+        changed = visit(entry) || changed;
+      }
+      return changed ? JSON.stringify(parsed).replace(/</g, "\\u003c") : text;
+    },
+    rest() {
+      const missing = business ? wanted.filter((item) => !said.has(item.id)) : [];
+      if (!missing.length) return "";
+      // The kind of shop the page says it is; an Organization is not a place, so its locations are LocalBusinesses.
+      const kind = [].concat(business["@type"] || []).filter((type) => !/^(?:\w*Organization|Corporation|NGO)$/i.test(String(type)));
+      const entries = missing.map((item) => ({
+        "@context": "https://schema.org", "@type": kind.length > 1 ? kind : kind[0] || "LocalBusiness",
+        ...(origin ? { "@id": `${origin}/#location-${item.id}`, url: `${origin}/` } : {}), name: item.name,
+        address: { "@type": "PostalAddress", streetAddress: item.street, ...(item.city ? { addressLocality: item.city } : {}), ...(item.region ? { addressRegion: item.region } : {}),
+          ...(item.postal ? { postalCode: item.postal } : {}), ...(item.country ? { addressCountry: item.country } : {}) },
+        ...(item.telephone ? { telephone: item.telephone } : {}), ...(item.hours ? { openingHoursSpecification: hoursData(item.hours) } : {}),
+        ...(item.google ? { sameAs: [item.google] } : {})
+      }));
+      return `<script type="application/ld+json">${JSON.stringify(entries.length > 1 ? entries : entries[0]).replace(/</g, "\\u003c")}</script>`;
+    }
+  };
+}
+
+// ---- One field, several addresses --------------------------------------------
+//
+// Links to different numbers can carry one field's id: five crisis lines, two offices, five pages of one channel. A
+// saved value keeps the addresses it was saved over (`was`), and replaces only the places that hold one of those.
+const ADDRESS_KINDS = new Set(["phone", "email", "url"]);
+const MAX_WAS = 20;
+const TRACKING = /^(?:utm_.*|fbclid|gclid|igsh|igshid|si|ref|mibextid)$/i;
+
+// What an address names, however it is written; "" for words, and for a page of the website itself, whose path is
+// another one in another language.
+export function contactAddress(kind, raw) {
+  const text = String(raw ?? "").trim();
+  if (kind === "phone") {
+    const bare = digits(text.replace(/\(0\)/, "")).replace(/^1(?=\d{10}$)|^0+/, "");
+    return bare.length >= 3 ? bare : "";
+  }
+  if (kind === "email") {
+    const address = normalizeEmail(text).split("?")[0].toLowerCase();
+    return address.includes("@") ? address : "";
+  }
+  const key = kind === "url" ? sameAsKey(text) : "";
+  if (!key) return "";
+  const query = [...new URL(text).searchParams].filter(([name]) => !TRACKING.test(name)).map((pair) => pair.join("=")).sort().join("&");
+  return `${key.split("?")[0]}${query ? `?${query}` : ""}`;
+}
+
+export function sameAddress(kind, one, other) {
+  const [short, long] = [contactAddress(kind, one), contactAddress(kind, other)].sort((a, b) => a.length - b.length);
+  // A number without its area or country code is still that number.
+  return Boolean(short) && (short === long || (kind === "phone" && short.length >= 7 && long.endsWith(short)));
+}
+
+// Whether a saved value goes where a place's link holds `href`: not where it holds an address the value was not saved
+// over. One saved before `was` was kept goes everywhere.
+export function replacesLink({ was }, kind, href) {
+  return !was?.length || !ADDRESS_KINDS.has(kind) || !contactAddress(kind, href) || was.some((address) => sameAddress(kind, address, href));
+}
+
 // Only an identifier is ever stored; the snippet is ours. Kept identical to
 // renderGoogleTagHead in scripts/google-tag-lib.mjs, which a test enforces.
 const scriptString = (value) => String(value).replace(/[\\'"<]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
@@ -643,6 +814,17 @@ export function responsiveSrcset(src, naturalWidth) {
   const widest = Math.min(naturalWidth, asked || SERVED_IMAGE_WIDTH, SERVED_IMAGE_WIDTH);
   const widths = [...RESPONSIVE_WIDTHS.filter((width) => width < widest * 0.85), widest];
   return widths.length > 1 ? widths.map((width) => `${match[1]}?w=${width} ${width}w`).join(", ") : "";
+}
+
+// Whether every address in a srcset is the file at `src`, in any size of it. A browser reads srcset before src, so a
+// list naming another file would go on showing that one. A list this cannot read counts as naming another.
+function srcsetIsOnly(srcset, src) {
+  const file = (address) => {
+    const path = String(address).split(/[?#]/)[0].replace(/^\.?\//, "");
+    try { return decodeURIComponent(path); } catch { return path; }
+  };
+  return String(srcset).replace(/\s+[\d.]+[wx]\s*(?:,|$)/g, " ").split(/\s+/).map((address) => address.replace(/^,+|,+$/g, ""))
+    .filter(Boolean).every((address) => file(address) === file(src));
 }
 
 export function parseImageIndex(text) {
@@ -729,7 +911,11 @@ export function parseContent(text) {
     // An empty string is not "no opinion", it is a value nobody set, and
     // resolving it would blank out the page's own working fallback. A link on
     // something whose words or photograph the owner left alone still counts.
+    const was = ADDRESS_KINDS.has(kind) && Array.isArray(entry.was)
+      ? entry.was.map((address) => String(address ?? "").trim()).filter((address) => contactAddress(kind, address)).slice(0, MAX_WAS) : null;
     if (!value) {
+      // Cleared: the page's own shows, and what it said is kept for the next value.
+      if (was) values[id] = { value: "", kind, was };
       // The same for the words a photograph the owner kept reads aloud.
       const alt = kind === "image" ? normalizeAlt(entry?.alt) : "";
       if ((link && (kind === "text" || kind === "multiline" || kind === "image")) || alt) {
@@ -742,7 +928,7 @@ export function parseContent(text) {
     if (FILE_KINDS.has(kind) && (value.includes("/") || value.includes(".."))) continue;
     const crop = kind === "image" ? normalizeCrop(entry?.crop) : null;
     const alt = kind === "image" ? normalizeAlt(entry?.alt) : "";
-    values[id] = kind ? { value, kind, ...(crop ? { crop } : {}), ...(alt ? { alt } : {}), ...(link ? { link } : {}) } : { value };
+    values[id] = kind ? { value, kind, ...(crop ? { crop } : {}), ...(alt ? { alt } : {}), ...(link ? { link } : {}), ...(was?.length ? { was } : {}) } : { value };
   }
   const seo = normalizeSeo(parsed.seo);
   const translations = normalizeTranslations(parsed.translations);
@@ -1018,16 +1204,21 @@ img.image-placeholder { border: none !important; background: none !important; mi
 })();
 </script>`;
 
+// The addresses the platform gives a website, before or without a domain of its own.
+const PLATFORM_ADDRESS = /^https?:\/\/[a-z0-9-]+\.(?:jaybirddigital\.workers\.dev|jaybirdsites\.com)(?=[/?#]|$)/i;
+
 export function contentTransforms(content, { highlight = "", preview = null, origin = "", images = null, attributes = SOURCE_ATTRIBUTES, hideEmptyPlaces = !highlight } = {}) {
   const resolved = parseContent(content);
   const transforms = [];
   // A share image has to be an absolute URL, and the address a site answers on is only known per request.
   if (/^https:\/\/[^/]+$/.test(origin)) {
     transforms.push({
-      selector: 'meta[property="og:image"], meta[name="twitter:image"]',
+      selector: 'meta[property="og:url"], meta[property="og:image"], meta[property="og:image:secure_url"], meta[name="twitter:image"]',
       apply(element) {
         const value = element.getAttribute("content");
         if (value && /^\/(?!\/)/.test(value)) element.setAttribute("content", `${origin}${value}`);
+        // A platform address written into the page before the website moved answers nothing now.
+        else if (value && PLATFORM_ADDRESS.test(value)) element.setAttribute("content", value.replace(PLATFORM_ADDRESS, origin));
       }
     });
   }
@@ -1040,11 +1231,21 @@ export function contentTransforms(content, { highlight = "", preview = null, ori
   }
   // The business's own listings, added to the business the page's structured data describes. A transform with `text`
   // is given the element's whole text and returns what replaces it (site-content-worker.js gathers the pieces).
-  if (resolved.seo?.sameAs?.length) {
-    const links = resolved.seo.sameAs;
+  // With each location the owner confirmed (seo.locations) that no script described added at the end of the body, once
+  // every script has been read. One transform for both: two on one script would each replace the other's answer.
+  if (resolved.seo?.sameAs?.length || resolved.seo?.locations?.length) {
+    const links = resolved.seo.sameAs || [];
+    const places = resolved.seo.locations ? locationData(resolved.seo.locations, { origin }) : null;
     transforms.push({
       selector: 'script[type="application/ld+json"]',
-      text(value) { return withBusinessLinks(value, links); }
+      text(value) {
+        const linked = links.length ? withBusinessLinks(value, links) : value;
+        return places ? places.read(linked) : linked;
+      }
+    });
+    if (places) transforms.push({
+      selector: "body",
+      apply(element) { element.onEndTag((end) => { const rest = places.rest(); if (rest) end.before(rest, { html: true }); }); }
     });
   }
   if (highlight) {
@@ -1070,6 +1271,34 @@ export function contentTransforms(content, { highlight = "", preview = null, ori
       apply(element) { element.setAttribute(IN_LINK_ATTRIBUTE, "1"); }
     });
   }
+  // A <picture>'s sources win over its <img>, and come before it in a page that is rewritten as it streams. So they are
+  // held until the <img> says whether the owner chose its picture, then put back as they were, without the ones naming
+  // another file when they did. Only where somebody has chosen a picture; before the src is changed below.
+  const chosenPicture = (element) => {
+    if (element.getAttribute(attributes.kind) !== "image") return "";
+    const id = String(element.getAttribute(attributes.edit));
+    const value = preview && id === String(preview.id) ? preview.value : resolved.values[id]?.value;
+    return images?.[value]?.p || KINDS.image.render(value).src;
+  };
+  if (preview || Object.values(resolved.values).some((entry) => entry.kind === "image" && entry.value)) {
+    let sources = [];
+    transforms.push({
+      selector: "picture, picture source, picture img",
+      apply(element) {
+        if (element.tagName === "picture") sources = [];
+        else if (element.tagName === "source") {
+          const written = [...element.attributes].map(([name, value]) => ` ${name}="${String(value).replaceAll('"', "&quot;")}"`).join("");
+          sources.push({ markup: `<source${written}>`, srcset: element.getAttribute("srcset") || "" });
+          element.replace("", { html: true });
+        } else {
+          const src = chosenPicture(element);
+          const kept = sources.filter((source) => !src || srcsetIsOnly(source.srcset, src));
+          sources = [];
+          if (kept.length) element.before(kept.map((source) => source.markup).join(""), { html: true });
+        }
+      }
+    });
+  }
   transforms.push({
     selector: `[${attributes.edit}]`,
     apply(element) {
@@ -1085,7 +1314,7 @@ export function contentTransforms(content, { highlight = "", preview = null, ori
       // rules meant for something else.
       const saved = resolved.values[String(id)];
       const stored = preview && String(id) === String(preview.id)
-        ? { value: preview.value, crop: normalizeCrop(preview.crop), ...(saved?.alt ? { alt: saved.alt } : {}), ...(saved?.link ? { link: saved.link } : {}) }
+        ? { value: preview.value, crop: normalizeCrop(preview.crop), ...(saved?.alt ? { alt: saved.alt } : {}), ...(saved?.link ? { link: saved.link } : {}), ...(saved?.was ? { was: saved.was } : {}) }
         : saved;
       if (!stored) return;
 
@@ -1093,6 +1322,14 @@ export function contentTransforms(content, { highlight = "", preview = null, ori
       // markup is what shipped, the document is what somebody typed.
       const kind = element.getAttribute(attributes.kind);
       if (!isKnownKind(kind)) return;
+      // Cleared: the page's own address shows, and its link still works. Nothing is not "other words" (holdsAddress).
+      if (ADDRESS_KINDS.has(kind) && !stored.value) return;
+      if (stored.was?.length && ADDRESS_KINDS.has(kind)) {
+        const own = element.getAttribute("href");
+        // Words alone cannot be read here: the transform below replaces them.
+        if (own === null) return;
+        if (!replacesLink(stored, kind, own)) return;
+      }
       const rendered = KINDS[kind].render(stored.value) || {};
       // An email or phone field holding other words shows them, and is a link only where its own link says.
       const asWords = (kind === "email" || kind === "phone") && !holdsAddress(kind, stored.value);
@@ -1140,6 +1377,9 @@ export function contentTransforms(content, { highlight = "", preview = null, ori
       if (rendered.src) {
         const style = mergedCropStyle(element.getAttribute("style"), stored.crop);
         if (element.tagName === "img") {
+          // The page's own list of sizes goes when it names another file; the library step below writes the new picture's.
+          const sizes = element.getAttribute("srcset");
+          if (sizes !== null && !srcsetIsOnly(sizes, rendered.src)) element.removeAttribute("srcset");
           element.setAttribute("src", rendered.src);
           if (style) element.setAttribute("style", style);
           if (rendered.alt) element.setAttribute("alt", rendered.alt);
@@ -1211,6 +1451,8 @@ export function contentTransforms(content, { highlight = "", preview = null, ori
       if ((part === "text" || part === "both" || words) && typeof shown === "string" && (shown || stored.clear)) {
         if (!words && (kind === "text" || kind === "multiline") && element.getAttribute(FORMAT_ATTRIBUTE) === "inline") {
           element.setInnerContent(inlineMarkup(shown), { html: true });
+        } else if (kind === "multiline" && shown.includes("\n") && !KEEPS_ITS_CONTENT.has(element.tagName)) {
+          element.setInnerContent(lineMarkup(shown), { html: true });
         } else {
           element.setInnerContent(shown);
         }
@@ -1222,6 +1464,32 @@ export function contentTransforms(content, { highlight = "", preview = null, ori
       }
     }
   });
+  // The words alone, where they name an address the value was saved over: the new address, or the owner's own words as
+  // a link to it ("Contact"). A plain link the page wrote inside them goes to the new address too.
+  for (const [id, { value, kind, was, link }] of Object.entries(resolved.values)) {
+    if (!value || !was?.length || kind === "url") continue;
+    const { text, href } = KINDS[kind].render(value);
+    const escaped = (words) => words.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    // Other words than an address (holdsAddress) go where their own link says, or nowhere.
+    const asWords = !holdsAddress(kind, value);
+    const words = asWords ? (link?.href ? `${linkAnchor(id, link.href, { newTab: link.newTab })}${escaped(value)}</a>` : escaped(value))
+      : link?.text && href ? `${linkAnchor(id, href)}${escaped(link.text)}</a>` : escaped(text);
+    const place = `[${attributes.edit}="${id}"][${attributes.kind}="${kind}"]:not([href])`;
+    const holds = (own) => was.some((address) => sameAddress(kind, address, own));
+    transforms.push({
+      selector: `${place} a[href]:not([${attributes.edit}])`,
+      apply(element) {
+        const own = element.getAttribute("href");
+        if (!/^(?:tel|mailto):/i.test(own) || !holds(own)) return;
+        if (asWords) element.removeAttribute("href");
+        else element.setAttribute("href", href);
+      }
+    }, {
+      selector: place,
+      html: true,
+      text(own) { return holds(own) ? words : own; }
+    });
+  }
   // After the owner's own photographs are resolved, so a swapped photo is
   // described by the file it now shows.
   if (images) {
@@ -1304,6 +1572,7 @@ export function declaredFields(references) {
       // "header" or "footer": shown on every page and changed once for all of them.
       area: chromeArea(id),
       places: [],
+      addresses: [],
       routes: new Set()
     };
     // Stated once is enough - the label does not have to be repeated on all
@@ -1314,6 +1583,9 @@ export function declaredFields(references) {
     if (!field.shape && reference.shape) field.shape = reference.shape;
     if (!field.until && reference.until) field.until = reference.until;
     if (!field.current && reference.current) field.current = reference.current;
+    // Every different number or address its places hold today: saving the field changes the one it shows (`was`).
+    if (contactAddress(field.kind, reference.current) && field.addresses.length < MAX_WAS
+      && !field.addresses.some((address) => sameAddress(field.kind, address, reference.current))) field.addresses.push(reference.current);
     if (!field.href && reference.href) field.href = reference.href;
     if (field.shownAlt === undefined && reference.shownAlt !== undefined) field.shownAlt = reference.shownAlt;
     // Its words carry **bold** and *italic*, which the editor offers buttons for and the site draws.
@@ -1327,8 +1599,9 @@ export function declaredFields(references) {
     byId.set(id, field);
   }
   return [...byId.values()]
-    .map((field) => ({
+    .map(({ addresses, ...field }) => ({
       ...field,
+      ...(addresses.length > 1 ? { addresses } : {}),
       label: field.label || field.id.replace(/-/g, " "),
       uses: field.places.length,
       routes: [...field.routes].sort()

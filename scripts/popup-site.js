@@ -37,8 +37,9 @@ export function pageMatches(display, pathname) {
   const path = trimmed(String(pathname || "/"));
   if (display.pages === "home") return path === "/" || /^\/[a-z]{2}(?:-[a-z]{2})?$/i.test(path);
   if (display.pages !== "chosen") return true;
-  return display.paths.some((wanted) => (wanted.endsWith("*")
-    ? path.startsWith(trimmed(wanted.slice(0, -1))) : trimmed(wanted) === path));
+  // "/shop/*" is the shop's page and every page under it, never /shopping-guide/; "/shop*" is how the address begins.
+  return display.paths.some((wanted) => (wanted.endsWith("/*") ? `${path}/`.startsWith(`${wanted.slice(0, -2).replace(/\/+$/, "")}/`)
+    : wanted.endsWith("*") ? path.startsWith(wanted.slice(0, -1)) : trimmed(wanted) === path));
 }
 
 // The pop-up that shows on this page now: within its dates, for this page; the one that started last wins.
