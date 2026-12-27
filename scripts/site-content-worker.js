@@ -665,6 +665,13 @@ export const INTERNAL_MEDIA_FOLDER = /^(?:meta|snapshots|blueprints|source|pages
 // /media/<key> reads the same storage. There a copied website's stylesheets, fonts and PDFs are under source/<host>/, so
 // of source/ only a build's raw pages (source/<build id>/) are the platform's. The scaffold's serveMedia has the same rule.
 export const INTERNAL_MEDIA_FILE = /^(?:meta|snapshots|blueprints|sitemaps|source\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/./i;
+// A photo or a font, by its address. Not under /_ww/, /_app/ or /_account/ (in any language) or /newsletter/, which this
+// layer answers itself.
+export function plainFileRequest(request) {
+  const path = new URL(request.url).pathname;
+  return (request.method === "GET" || request.method === "HEAD") && !path.includes("/_") && !path.startsWith("/newsletter/")
+    && /\.(?:png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf)$/i.test(path);
+}
 export function internalMediaRequest(request) {
   const path = new URL(request.url).pathname;
   const route = /^\/(?:images|media)\//.exec(path)?.[0];
@@ -839,6 +846,8 @@ export function withSiteContent(handler, options = {}) {
       // Where the visit started, checked once here, before the website's own server or the platform reads it.
       const request = withCheckedSource(asked);
       const response = await serve(request, env, ctx);
+      // A photo or a font carries none of the page's rules, so it never waits for them.
+      if (!/html/i.test(response?.headers?.get?.("content-type") || "")) return withSiteSecurityHeaders(response, { siteId, security: { csp: "off" } });
       const security = siteId ? securitySettings(await readSecurity(env).catch(() => null), siteId) : { csp: "off" };
       const tags = siteId ? await tagsFor(env).catch(() => null) : null;
       return withSiteSecurityHeaders(response, { siteId, platformOrigin: env?.PORTAL_ORIGIN || "https://jaybirddigital.com", security, extra: tags?.sources });
@@ -846,11 +855,20 @@ export function withSiteContent(handler, options = {}) {
   };
   async function serve(request, env, ctx) {
       let response = null;
+      // A photo or a font is the website's own server's to answer: nothing below is about it. It waited for every snapshot
+      // before it was sent, and a page full of photos waited once for each (Banner's Cave, 2026-12-26).
+      if (plainFileRequest(request) && !internalMediaRequest(request)) {
+        response = await handler.fetch(request, env, ctx);
+        // A page of the website's own at such an address is a page like any other.
+        if (!resolvable(response)) return response;
+      }
       // A request reads up to a dozen small snapshots below, each one when its turn comes. On a quiet website, where the
       // 20-second cache has run out, that was 1-2 seconds before the first byte of every page (Career Hunter,
       // 2026-10-23). They are read together first, so the turns below find them cached: one read's wait, not twelve.
-      if (siteId) await Promise.all([read, readAccounts, readScheduler, readNewsletter, readWebApp, readPopups, readFaqs, readSignups, readMessages, readCollections, readEvents, readImages, readSecurity, readTags, readPdfPages]
-        .map((reader) => reader(env).catch(() => null)));
+      // options.warm is what the website's own server reads for a page (its icon, its brand picture, its shop): read in the
+      // same wait, where its turn used to come after these, one file at a time. Pages only: a form or a cart reads its own.
+      if (siteId) await Promise.all([...(typeof options.warm === "function" && ["GET", "HEAD"].includes(request.method) && !new URL(request.url).pathname.startsWith("/api/") ? [async () => options.warm(env, request, ctx)] : []), read, readAccounts, readScheduler, readNewsletter, readWebApp, readPopups, readFaqs, readSignups, readMessages, readCollections, readEvents, readImages, readSecurity, readTags, readPdfPages, readSignupForms]
+        .map((reader) => Promise.resolve(reader(env)).catch(() => null)));
       // The platform's records beside a site's pictures (meta/media-usage.json and the build's folders) are not served.
       if (internalMediaRequest(request)) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
       if (siteId && new URL(request.url).pathname === TAGS_PATH) {

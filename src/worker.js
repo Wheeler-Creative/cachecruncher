@@ -350,7 +350,29 @@ async function serveUpdateSnapshot(request, env) {
 let commerceSnapshotCache = { checkedAt: 0, key: "", raw: null };
 let storeListCache = { version: "", rows: null };
 let storeProjectionCache = { raw: null, at: 0, value: null };
-async function readStoreState(env) {
+// list.json is every product, several megabytes in a big shop, and each new copy of this Worker read it from storage
+// before its first page, 1-2 seconds of it (Banner's Cave, 2026-12-26). A version never changes, so it is kept in the
+// edge cache under its version, and only the first copy in a city reads storage. The address is nobody's page: this
+// Worker answers every request itself and never looks a request up there.
+async function readStoreList(env, version, ctx) {
+  let cache = null, kept = null;
+  const address = "https://store-list.invalid/" + STORE_FILES_PREFIX + encodeURIComponent(version);
+  try {
+    cache = typeof caches !== "undefined" && caches.default ? caches.default : null;
+    kept = cache ? await cache.match(address) : null;
+    if (kept) { const list = JSON.parse(await kept.text()); if (list.version === version) return list; }
+  } catch { /* read from storage */ }
+  const object = await env.MEDIA.get(STORE_FILES_PREFIX + "list.json").catch(() => null);
+  if (!object) return null;
+  const text = await object.text(), list = JSON.parse(text);
+  if (cache && list.version === version) {
+    const keep = cache.put(address, new Response(text, { headers: { "content-type": "application/json", "cache-control": "public, max-age=86400" } })).catch(() => {});
+    if (ctx?.waitUntil) ctx.waitUntil(keep);
+  }
+  return list;
+}
+
+async function readStoreState(env, ctx = null) {
   if (commerceSnapshotCache.checkedAt > Date.now() - 1000) return commerceSnapshotCache;
   const previous = commerceSnapshotCache;
   let key = "", raw = null;
@@ -359,8 +381,7 @@ async function readStoreState(env) {
     try {
       const store = JSON.parse(await settings.text());
       if (store.listVersion && storeListCache.version !== store.listVersion) {
-        const object = await env.MEDIA.get(STORE_FILES_PREFIX + "list.json").catch(() => null);
-        const list = object ? JSON.parse(await object.text()) : null;
+        const list = await readStoreList(env, store.listVersion, ctx);
         // A list newer than the settings is used, and read again until the settings catch up.
         if (list) storeListCache = { version: list.version === store.listVersion ? list.version : "", rows: Array.isArray(list.products) ? list.products : [] };
       }
@@ -379,8 +400,8 @@ async function readStoreState(env) {
   return commerceSnapshotCache;
 }
 
-async function readCommerceSnapshot(env) {
-  const { raw } = await readStoreState(env);
+async function readCommerceSnapshot(env, ctx = null) {
+  const { raw } = await readStoreState(env, ctx);
   if (!raw) return null;
   if (storeProjectionCache.raw !== raw || storeProjectionCache.at < Date.now() - 15000) {
     storeProjectionCache = { raw, at: Date.now(), value: projectShopCatalog(raw, new URLSearchParams()) };
@@ -916,11 +937,14 @@ function projectShopCatalog(snapshot, params) {
   // One attr.<Detail> parameter: a value, A|B for any of several, !A|B for none of them (a store menu's limited list).
   // Written inline: this function is copied into every site's server, so nothing outside it travels with it.
   // A value some product really has, exactly as written (a detail called "!Hot" or "Fast|Loud"), is that value and nothing else.
+  // A link made before the owner renamed the detail says its earlier name (storeDisplay.renamed).
   for (const [key, value] of params) if (key.startsWith("attr.")) {
-    const exact = Boolean(attributes.get(key.slice(5))?.has(value));
+    const renamed = snapshot.storeDisplay?.renamed || {}, asked = key.slice(5);
+    const name = !attributes.has(asked) && Object.hasOwn(renamed, asked) ? renamed[asked] : asked;
+    const exact = Boolean(attributes.get(name)?.has(value));
     const none = !exact && value.startsWith("!"), wanted = exact ? [value] : (none ? value.slice(1) : value).split("|");
     rows = rows.filter((row) => {
-      const have = [].concat(attributesOf(row)[key.slice(5)] || []).map(String);
+      const have = [].concat(attributesOf(row)[name] || []).map(String);
       return none ? !wanted.some((item) => have.includes(item)) : wanted.some((item) => have.includes(item));
     });
   }
@@ -1036,7 +1060,13 @@ function projectShopCatalog(snapshot, params) {
     categories: [...categories.values()].map(({ value, label }) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label)),
     ...(cutoffDates.length ? { cutoffDates } : {}),
     ...(onSaleCount ? { onSale: onSaleCount } : {}),
-    attributes: Object.fromEntries([...attributes].sort(([a], [b]) => a.localeCompare(b)).map(([name, values]) => [name, [...values].sort()]))
+    attributes: Object.fromEntries([...attributes].sort(([a], [b]) => a.localeCompare(b)).map(([name, values]) => [name, [...values].sort((a, b) => {
+      // Dates in order, and $5–$10 before $10–$25; everything else as before.
+      const day = /^[A-Z][a-z]{2} \d{1,2}, \d{4}$/, price = /^\D{0,3}\d[\d,]*(?:–|\+)/;
+      if (day.test(a) && day.test(b)) return Date.parse(a) - Date.parse(b);
+      if (price.test(a) && price.test(b)) return Number(a.match(/\d[\d,]*/)[0].replace(/,/g, "")) - Number(b.match(/\d[\d,]*/)[0].replace(/,/g, ""));
+      return a < b ? -1 : a > b ? 1 : 0;
+    })]))
   } };
 }
 
@@ -3346,6 +3376,8 @@ export default withSiteContent(siteHandler, {
   formCheck: signupFormCheck,
   // This Worker takes sign-up forms at /api/join, so the content layer draws them (public/signup-forms-site.js).
   joinFormCheck: (env, language) => signupFormCheck(env, language, "join"),
+  // What this Worker reads for a page, read while the content layer reads its own: one wait instead of five in a row.
+  warm: (env, request, ctx) => Promise.all([readCommerceSnapshot(env, ctx), readEventSnapshot(env), siteIconSettings(env), siteBrandSettings(env), siteSignupsSettings(env)].map((read) => read.catch(() => null))),
   // This Worker takes where a visit started out of its forms and carries it on, so its pages may send it (public/lead-source-site.js).
   leadSource: true
 });

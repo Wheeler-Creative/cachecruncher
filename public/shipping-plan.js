@@ -106,12 +106,18 @@
   // ---- What a plan is, said the same way wherever it is shown
 
   const often = (term) => (term?.label || "").replace(/^[A-Z]/, (letter) => letter.toLowerCase());
-  const price = (plan) => plan.feeAmount ? `${money(plan.feeAmount, plan.currency)} a box` : "Free shipping";
+  const local = (plan) => plan?.delivery === "local";
+  const price = (plan) => local(plan) ? (plan.feeAmount ? `${money(plan.feeAmount, plan.currency)} a delivery` : "Free delivery") : plan.feeAmount ? `${money(plan.feeAmount, plan.currency)} a box` : "Free shipping";
   const freeOver = (plan) => plan.feeAmount && plan.freeOverAmount != null ? `Free when a box holds ${money(plan.freeOverAmount, plan.currency)} or more` : "";
   function priceBlock(plan) {
     return node("div", { class: "ww-ship-price" }, node("strong", {}, price(plan)), freeOver(plan) && node("span", {}, freeOver(plan)));
   }
   function howItWorks(plan, term, shop) {
+    if (local(plan)) return node("div", { class: "ww-ship-how" }, node("h2", {}, "How it works"), node("ol", {},
+      node("li", {}, "Order as usual. There is no delivery to pay at checkout."),
+      node("li", {}, `${shop} brings your orders to you together ${plan.terms.length > 1 ? "as often as you choose" : often(term)}.`),
+      node("li", {}, !plan.feeAmount ? "Every delivery is free." : { card: `Your card is charged ${money(plan.feeAmount, plan.currency)} when a delivery leaves the shop. Nothing is charged today.`,
+        invoice: "You get an invoice by email when a delivery leaves the shop. Nothing to pay today.", record: `${shop} bills you for delivery. Nothing to pay today.` }[plan.collect])));
     const paid = !plan.feeAmount ? "Every box ships free." : { card: `Your card is charged ${money(plan.feeAmount, plan.currency)} when a box ships. Nothing is charged today.`,
       invoice: "You get an invoice by email when a box ships. Nothing to pay today.", record: `${shop} bills you for shipping. Nothing to pay today.` }[plan.collect];
     return node("div", { class: "ww-ship-how" }, node("h2", {}, "How it works"), node("ol", {},
@@ -171,7 +177,7 @@
       const term = () => plan.terms.find((entry) => entry.cadence === (chosenIn(form, "cadence") || plan.terms[0].cadence)) || plan.terms[0];
       const words = node("span"), agree = node("input", { type: "checkbox", name: "agree", required: true });
       const submit = node("button", { type: "submit", class: "ww-ship-button" }, needsCard() ? "Agree and add a card" : "Agree and join");
-      const say = () => words.replaceChildren(node("strong", {}, "I agree to these shipping terms."), node("small", {}, term().text));
+      const say = () => words.replaceChildren(node("strong", {}, local(plan) ? "I agree to these delivery terms." : "I agree to these shipping terms."), node("small", {}, term().text));
       const form = node("form", { class: "ww-ship-form", onchange: say, onsubmit: (event) => {
         event.preventDefault();
         press(submit, needsCard() ? "Opening the card page…" : "Joining…", async () => {
@@ -180,16 +186,16 @@
           const next = result.checkoutUrl && safeLink(result.checkoutUrl);
           if (next) { trip.start(); location.assign(next); } else await load("", "You're on the plan.");
         });
-      } }, plan.terms.length > 1 && choices("cadence", "How often should your orders ship?", plan.terms.map((entry) => ({ value: entry.cadence, title: entry.label })), cadence),
+      } }, plan.terms.length > 1 && choices("cadence", local(plan) ? "How often should your orders come?" : "How often should your orders ship?", plan.terms.map((entry) => ({ value: entry.cadence, title: entry.label })), cadence),
       node("label", { class: "ww-ship-agree" }, agree, words),
-      needsCard() && node("p", { class: "ww-ship-small" }, "Next, you add your card on a secure page. Nothing is charged until a box ships."), submit);
+      needsCard() && node("p", { class: "ww-ship-small" }, local(plan) ? "Next, you add your card on a secure page. Nothing is charged until a delivery leaves the shop." : "Next, you add your card on a secure page. Nothing is charged until a box ships."), submit);
       say();
       body.replaceChildren(priceBlock(plan), form, howItWorks(plan, term(), shop));
     };
     const pick = plans?.length > 1 && node("div", { onchange: (event) => { plan = plans.find((entry) => entry.id === event.target.value) || plan; draw(); } },
       choices("plan", "Choose a plan", plans.map((entry) => ({ value: entry.id, title: entry.name, text: price(entry) }))));
     draw(member.cadence);
-    page(heading(plans?.length > 1 ? "Shipping plans" : plan.name), lead(plans ? pitch(plans) : plan.feeAmount ? `${shop} can ship your orders together, so you pay for shipping once a box.` : `${shop} can ship your orders together, with free shipping.`),
+    page(heading(plans?.length > 1 ? "Shipping plans" : plan.name), lead(plans ? pitch(plans) : local(plan) ? `${shop} can bring your orders to you together.` : plan.feeAmount ? `${shop} can ship your orders together, so you pay for shipping once a box.` : `${shop} can ship your orders together, with free shipping.`),
       pick, body, node("p", { class: "ww-ship-small" }, `${token ? "This link is for" : "Signed in as"} ${member.email}.`), !token && !data.account && signOut());
   }
 
@@ -224,9 +230,9 @@
       if (!next) throw new Error("The card page could not be opened. Try again in a minute.");
       trip.start(); location.assign(next);
     }), member.card ? "ww-ship-link" : "ww-ship-button");
-    fact("Next box", member.nextShipAt ? new Date(member.nextShipAt) > new Date() ? "Around " + date(member.nextShipAt) : "Soon" : "");
-    fact("Ships", term?.label);
-    fact("Shipping", price(plan), freeOver(plan) && node("small", {}, freeOver(plan)));
+    fact(local(plan) ? "Next delivery" : "Next box", member.nextShipAt ? new Date(member.nextShipAt) > new Date() ? "Around " + date(member.nextShipAt) : "Soon" : "");
+    fact(local(plan) ? "Delivered" : "Ships", term?.label);
+    fact(local(plan) ? "Delivery" : "Shipping", price(plan), freeOver(plan) && node("small", {}, freeOver(plan)));
     if (plan.collect === "card" && member.card) fact("Card", cardName(member.card), node("div", {}, change));
     const waiting = (data.waiting || []).flatMap((order) => order.lines);
     const when = (line) => line.stage === "in_progress" ? "In the shop. It goes in your next box."
@@ -236,12 +242,12 @@
     const box = (shipment) => {
       const invoice = shipment.invoiceUrl && safeLink(shipment.invoiceUrl);
       return node("li", {}, node("strong", {}, `${date(shipment.shippedAt)} · ${shipment.itemCount} item${shipment.itemCount === 1 ? "" : "s"}`),
-        node("small", {}, shipment.feeStatus === "none" ? FEES.none : `${money(shipment.feeAmount, shipment.currency)} shipping: ${FEES[shipment.feeStatus] || shipment.feeStatus}`),
+        node("small", {}, shipment.feeStatus === "none" ? shipment.deliveryMethod === "local" ? "Free delivery" : FEES.none : `${money(shipment.feeAmount, shipment.currency)} ${shipment.deliveryMethod === "local" ? "delivery" : "shipping"}: ${FEES[shipment.feeStatus] || shipment.feeStatus}`),
         shipment.tracking && node("small", {}, "Tracking: " + shipment.tracking), invoice && node("a", { href: invoice, rel: "noopener noreferrer", target: "_blank" }, "Pay invoice"));
     };
     page(heading(plan.name), message && note(message),
-      lead(`Your orders ship together ${often(term)}. While you're signed in here there's no shipping to pay at checkout.`),
-      plan.collect === "card" && !member.card && node("div", { class: "ww-ship-panel" }, node("p", {}, "Your plan needs a card before your next box can ship."), change),
+      lead(local(plan) ? `${shop} brings your orders to you together ${often(term)}. While you're signed in here there's no delivery to pay at checkout.` : `Your orders ship together ${often(term)}. While you're signed in here there's no shipping to pay at checkout.`),
+      plan.collect === "card" && !member.card && node("div", { class: "ww-ship-panel" }, node("p", {}, local(plan) ? "Your plan needs a card before your next delivery." : "Your plan needs a card before your next box can ship."), change),
       facts, node("h2", {}, "In your next box"),
       waiting.length ? node("ul", { class: "ww-ship-list" }, waiting.map((line) => node("li", {}, node("strong", {}, `${line.remaining} × ${[line.title, line.variantLabel].filter(Boolean).join(" - ")}`), when(line) && node("small", {}, when(line)))))
         : node("p", {}, "Nothing is waiting right now. What you order next goes here."),
