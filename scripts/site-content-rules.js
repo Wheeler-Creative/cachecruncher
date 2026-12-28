@@ -1608,3 +1608,25 @@ export function declaredFields(references) {
     }))
     .sort((a, b) => a.label.localeCompare(b.label));
 }
+
+// ---- GOOGLE'S FONTS, AT THE WEBSITE'S OWN ADDRESS --------------------------
+// https://fonts.googleapis.com/css2?family=... becomes /_ww/fonts/css2?family=..., in a page as it goes out
+// (site-content-worker.js) and in a stylesheet as the website is built (scripts/shared-site-layout.mjs).
+export const SITE_FONTS_PATH = "/_ww/fonts/";
+// Google's address of a stylesheet named as "css2?family=..."; "" for anything that is not one.
+export function googleSheet(sheet) {
+  const [, name, query] = /^(css2?)\?(.{1,1200})$/.exec(String(sheet || "")) || [];
+  const asked = query ? new URLSearchParams(query) : null;
+  if (!asked?.get("family") || [...asked.keys()].some((key) => !["family", "display", "subset"].includes(key)) || asked.getAll("family").length > 12) return "";
+  return new URL(`https://fonts.googleapis.com/${name}?${query}`).href;
+}
+export function ownFontsHref(href) {
+  let url;
+  try { url = new URL(String(href || "").trim().replaceAll("&amp;", "&"), "https://site.invalid"); } catch { return ""; }
+  // Inside a stylesheet "|" is often written %7C; both ask Google for the same families.
+  const sheet = url.hostname === "fonts.googleapis.com" ? url.pathname.slice(1) + url.search : "";
+  return googleSheet(sheet) ? SITE_FONTS_PATH + sheet : "";
+}
+// The same for a stylesheet that brings Google's in itself: @import url("https://fonts.googleapis.com/css2?...");
+const FONT_IMPORT = /(@import\s+(?:url\(\s*)?["']?)((?:https?:)?\/\/fonts\.googleapis\.com\/[^"')\s]+)/gi;
+export const ownFontImports = (css) => css.replace(FONT_IMPORT, (all, start, href) => { const own = ownFontsHref(href); return own ? start + own : all; });

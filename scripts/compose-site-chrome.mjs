@@ -10221,6 +10221,28 @@ img.image-placeholder { border: none !important; background: none !important; mi
   });
 })();
 </script>`;
+var SITE_FONTS_PATH = "/_ww/fonts/";
+function googleSheet(sheet) {
+  const [, name, query] = /^(css2?)\?(.{1,1200})$/.exec(String(sheet || "")) || [];
+  const asked = query ? new URLSearchParams(query) : null;
+  if (!asked?.get("family") || [...asked.keys()].some((key) => !["family", "display", "subset"].includes(key)) || asked.getAll("family").length > 12) return "";
+  return new URL(`https://fonts.googleapis.com/${name}?${query}`).href;
+}
+function ownFontsHref(href) {
+  let url;
+  try {
+    url = new URL(String(href || "").trim().replaceAll("&amp;", "&"), "https://site.invalid");
+  } catch {
+    return "";
+  }
+  const sheet = url.hostname === "fonts.googleapis.com" ? url.pathname.slice(1) + url.search : "";
+  return googleSheet(sheet) ? SITE_FONTS_PATH + sheet : "";
+}
+var FONT_IMPORT = /(@import\s+(?:url\(\s*)?["']?)((?:https?:)?\/\/fonts\.googleapis\.com\/[^"')\s]+)/gi;
+var ownFontImports = (css) => css.replace(FONT_IMPORT, (all, start, href) => {
+  const own = ownFontsHref(href);
+  return own ? start + own : all;
+});
 
 // scripts/localize-lib.mjs
 import { load as load2 } from "cheerio";
@@ -18351,6 +18373,12 @@ async function compileSharedSite(site, { check = false, strictLanguages = null }
     const out = path3.join(site, "dist");
     await rm(out, { recursive: true, force: true });
     await cp(path3.join(site, "public"), out, { recursive: true });
+    for (const entry of await readdir(out, { recursive: true })) if (entry.endsWith(".css")) {
+      const file = path3.join(out, entry);
+      const saved = await readFile3(file, "utf8");
+      const own = ownFontImports(saved);
+      if (own !== saved) await writeFile(file, own);
+    }
     for (const [file, html] of localized.pages) {
       await mkdir(path3.dirname(path3.join(out, file)), { recursive: true });
       await writeFile(path3.join(out, file), html);

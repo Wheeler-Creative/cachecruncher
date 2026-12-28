@@ -24,7 +24,7 @@
 // throw anywhere in here all serve exactly the page in the repository. That is
 // what makes it safe to run on every request.
 
-import { CONTENT_RULES_VERSION, I18N_ATTRIBUTES, contentTransforms, creditShown, imageContent, languageContent, parseContent, parseImageIndex, seoVerificationFile } from "./site-content-rules.js";
+import { CONTENT_RULES_VERSION, SITE_FONTS_PATH, googleSheet, ownFontImports, ownFontsHref, I18N_ATTRIBUTES, contentTransforms, creditShown, imageContent, languageContent, parseContent, parseImageIndex, seoVerificationFile } from "./site-content-rules.js";
 import { NEWSLETTER_RENDER_VERSION, newsletterPath, newsletterSiteName, publishedNewsletters, replaceNewsletterPdfs, serveNewsletter, withoutUnpublishedIssues } from "./newsletter-site.js";
 import { COLLECTIONS_RENDER_VERSION, PAGE_ADDITIONS_PATH, addCollectionNav, addSitemapPages, collectionSitemap, fillCollectionPlaces, parseCollectionsIndex, parsePageAdditions, serveCollection } from "./collection-pages-site.js";
 import { DATED_RENDER_VERSION, addModuleNav, eventHighlights, moduleNavLinks, newsletterSnapshot, parseEventsSnapshot, serveDatedPage } from "./dated-page-site.js";
@@ -665,6 +665,76 @@ export const INTERNAL_MEDIA_FOLDER = /^(?:meta|snapshots|blueprints|source|pages
 // /media/<key> reads the same storage. There a copied website's stylesheets, fonts and PDFs are under source/<host>/, so
 // of source/ only a build's raw pages (source/<build id>/) are the platform's. The scaffold's serveMedia has the same rule.
 export const INTERNAL_MEDIA_FILE = /^(?:meta|snapshots|blueprints|sitemaps|source\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/./i;
+// GOOGLE'S FONTS FROM THE WEBSITE'S OWN ADDRESS (docs/get-found/get-found.md, "Fonts"). A page's link to Google's stylesheet
+// is changed to /_ww/fonts/css2?family=... as the page goes out. That address answers from the platform's copy, made by
+// src/get-found/site-fonts.js. Until there is one it sends the browser on to Google, as the page did before, and asks the
+// platform to copy it, so no page ever waits for Google and a visitor always gets the font.
+// The copies' version: raised when what site-fonts.js writes changes, so every stylesheet is copied again.
+const SITE_FONTS_STORE = "platform/site-fonts/1/";
+export async function siteFontSheetKey(sheet) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(googleSheet(sheet)));
+  return `${SITE_FONTS_STORE}css/${[...new Uint8Array(digest).slice(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("")}.css`;
+}
+// The copy of one font file, by its address after fonts.gstatic.com: /s/lora/v37/x.woff2, or /l/font?kit=x&skey=y&v=v37,
+// which Google hands out at times for the same font. "" for anything else.
+export function siteFontFileKey(address) {
+  if (/^\/s\/[a-z0-9]+\/v\d+\/[A-Za-z0-9_-]+\.woff2$/.test(address)) return `${SITE_FONTS_STORE}files${address}`;
+  const kit = /^\/l\/font\?kit=([A-Za-z0-9_-]{1,700})&skey=([a-z0-9]{1,40})&v=(v\d+)$/.exec(address);
+  return kit ? `${SITE_FONTS_STORE}files/l/${kit.slice(1).join("-")}.woff2` : "";
+}
+export async function useOwnFonts(response, request) {
+  const type = response?.headers?.get?.("content-type") || "";
+  if (/^text\/css\b/i.test(type) && request?.method === "GET" && response.status === 200 && response.body && !response.headers.get("content-encoding")) {
+    const headers = new Headers(response.headers);
+    headers.delete("content-length");
+    return new Response(ownFontImports(await response.text()), { status: 200, headers });
+  }
+  if (typeof HTMLRewriter === "undefined" || !/text\/html/i.test(type) || !response.body) return response;
+  let style = "";
+  return new HTMLRewriter().on("style", { text(chunk) {
+    style += chunk.text;
+    if (!chunk.lastInTextNode) { chunk.remove(); return; }
+    chunk.replace(ownFontImports(style), { html: true });
+    style = "";
+  } }).on("link[href]", { element(element) {
+    const href = element.getAttribute("href"), own = ownFontsHref(href);
+    if (own) { element.setAttribute("href", own); element.removeAttribute("crossorigin"); return; }
+    // Opening a connection to Google early helps nobody now.
+    if (/^(?:preconnect|dns-prefetch)$/i.test(element.getAttribute("rel") || "") && /^(?:https?:)?\/\/fonts\.(?:googleapis|gstatic)\.com\/?$/i.test(String(href).trim())) element.remove();
+  } }).transform(response);
+}
+const askedForFonts = new Set();
+export async function serveSiteFonts(request, env, ctx, { binding = "MEDIA", platformOrigin = "https://jaybirddigital.com" } = {}) {
+  const url = new URL(request.url);
+  if (!url.pathname.startsWith(SITE_FONTS_PATH)) return null;
+  if (!["GET", "HEAD"].includes(request.method)) return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
+  const name = url.pathname.slice(SITE_FONTS_PATH.length), file = siteFontFileKey(`/${name}${url.search}`), sheet = file ? "" : name + url.search;
+  const google = file ? `https://fonts.gstatic.com/${name}${url.search}` : googleSheet(sheet);
+  if (!google) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+  const key = file || await siteFontSheetKey(sheet), address = `https://site-fonts.invalid/${key}`;
+  let cache = null, kept = null;
+  try {
+    cache = typeof caches !== "undefined" && caches.default ? caches.default : null;
+    kept = cache ? await cache.match(address) : null;
+  } catch { /* read from storage */ }
+  if (!kept) {
+    const object = await env?.[binding]?.get(key).catch(() => null);
+    if (object) {
+      kept = new Response(await object.arrayBuffer(), { headers: file
+        ? { "content-type": "font/woff2", "cache-control": "public, max-age=31536000, immutable" }
+        : { "content-type": "text/css; charset=utf-8", "cache-control": "public, max-age=86400, stale-while-revalidate=604800" } });
+      if (cache) { const keep = cache.put(address, kept.clone()).catch(() => {}); if (ctx?.waitUntil) ctx.waitUntil(keep); }
+    }
+  }
+  if (kept) return request.method === "HEAD" ? new Response(null, kept) : new Response(kept.body, kept);
+  if (!file && !askedForFonts.has(sheet) && ctx?.waitUntil) {
+    if (askedForFonts.size > 50) askedForFonts.clear();
+    askedForFonts.add(sheet);
+    ctx.waitUntil(fetch(`${platformOrigin}/api/site-fonts?sheet=${encodeURIComponent(sheet)}`, { signal: AbortSignal.timeout(60_000) })
+      .then((answer) => { if (!answer.ok) askedForFonts.delete(sheet); return answer.body?.cancel?.(); }).catch(() => { askedForFonts.delete(sheet); }));
+  }
+  return new Response(null, { status: 302, headers: { location: google, "cache-control": "no-store", ...(file ? { "access-control-allow-origin": "*" } : {}) } });
+}
 // A photo or a font, by its address. Not under /_ww/, /_app/ or /_account/ (in any language) or /newsletter/, which this
 // layer answers itself.
 export function plainFileRequest(request) {
@@ -845,12 +915,17 @@ export function withSiteContent(handler, options = {}) {
     async fetch(asked, env, ctx) {
       // Where the visit started, checked once here, before the website's own server or the platform reads it.
       const request = withCheckedSource(asked);
-      const response = await serve(request, env, ctx);
+      const platformOrigin = env?.PORTAL_ORIGIN || "https://jaybirddigital.com";
+      const font = siteId ? await serveSiteFonts(request, env, ctx, { binding: options.binding || "MEDIA", platformOrigin }) : null;
+      if (font) return withSiteSecurityHeaders(font, { siteId, security: { csp: "off" } });
+      const answered = await serve(request, env, ctx);
+      // The platform reads a page as the website wrote it, its link to Google included.
+      const response = siteId && env?.[options.binding || "MEDIA"] && request.headers.get("x-ww-as-written") !== "1" ? await useOwnFonts(answered, request) : answered;
       // A photo or a font carries none of the page's rules, so it never waits for them.
       if (!/html/i.test(response?.headers?.get?.("content-type") || "")) return withSiteSecurityHeaders(response, { siteId, security: { csp: "off" } });
       const security = siteId ? securitySettings(await readSecurity(env).catch(() => null), siteId) : { csp: "off" };
       const tags = siteId ? await tagsFor(env).catch(() => null) : null;
-      return withSiteSecurityHeaders(response, { siteId, platformOrigin: env?.PORTAL_ORIGIN || "https://jaybirddigital.com", security, extra: tags?.sources });
+      return withSiteSecurityHeaders(response, { siteId, platformOrigin, security, extra: tags?.sources });
     }
   };
   async function serve(request, env, ctx) {
