@@ -24,6 +24,7 @@ jobs:
       # The commit the owner approved, the branch's head now, and why it is not published when it is not
       # (scripts/managed-site/find-approved.mjs).
       approved_commit: ${{ steps.find.outputs.approved_commit }}
+      approved_base_commit: ${{ steps.find.outputs.approved_base_commit }}
       branch_head: ${{ steps.find.outputs.branch_head }}
       refusal: ${{ steps.find.outputs.refusal }}
     steps:
@@ -56,12 +57,13 @@ jobs:
           REQUEST_ID: ${{ needs.find-request.outputs.request_id }}
           REFUSAL: ${{ needs.find-request.outputs.refusal }}
           APPROVED_COMMIT: ${{ needs.find-request.outputs.approved_commit }}
+          APPROVED_BASE_COMMIT: ${{ needs.find-request.outputs.approved_base_commit }}
           BRANCH_HEAD: ${{ needs.find-request.outputs.branch_head }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           node scripts/managed-site/update-request.mjs refused
-          echo "::error::Not published: the change's branch is not the commit its owner approved ($REFUSAL). It stays approved; its owner is shown the preview again."
+          echo "::error::Website promotion held ($REFUSAL)."
           exit 1
 
   promote:
@@ -77,7 +79,7 @@ jobs:
       checks: read
       statuses: read
     steps:
-      # Exactly the approved commit is validated, and only it can be merged (--match-head-commit below).
+      # Exactly the approved commit is validated, and only it can be merged (the merge API's sha precondition).
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.find-request.outputs.approved_commit }}
@@ -112,10 +114,11 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "summary=$(git log -1 --pretty=%s | tr -d '\n' | cut -c1-200)" >> "$GITHUB_OUTPUT"
       - name: Wait for the accessibility gate on the request
+        id: gate
         env:
+          branch: ${{ needs.find-request.outputs.request_branch }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          branch="${{ needs.find-request.outputs.request_branch }}"
           # The credential-free gate scans the pull request and reports. An
           # approved request must not merge over a red gate: publishing a
           # site that fails its own accessibility check is exactly what this
@@ -142,7 +145,9 @@ jobs:
           fi
           if [ "$status" -ne 0 ]; then
             echo "Checks failed on $branch (exit $status); refusing to merge."
-            exit "$status"
+            # Let the merge guard read the PR again. Failed checks and an unavailable PR
+            # have different outcomes. Neither allows a merge.
+            echo "result=unknown" >> "$GITHUB_OUTPUT"
           fi
       - name: Merge approved pull request
         id: merge
@@ -153,58 +158,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ needs.find-request.outputs.request_branch }}
           APPROVED: ${{ needs.find-request.outputs.approved_commit }}
+          APPROVED_BASE_COMMIT: ${{ needs.find-request.outputs.approved_base_commit }}
+          GATE: ${{ steps.gate.outputs.result }}
         run: |
-          # The validation above rebuilt generated files (public/data/site.json and the like) in this checkout. When
-          # the request itself changed one of them, the branch switch gh pr merge makes after the merge refused to
-          # overwrite the local copy, and the publish stopped after the merge had already happened: merged on GitHub,
-          # never deployed, marked failed (I Took a Picture Once, 2026-10-28). Nothing local is worth keeping: the
-          # next step fetches main and rebuilds it.
+          # Validation can rewrite generated files. Run the workflow's own guard, even
+          # when this preview was created before the guard was installed.
           git checkout -- .
           git clean -fdq
-          # GITHUB'S ANSWER IS NOT THE RESULT (2026-11-13). For hours GitHub took over ten seconds to make a merge in
-          # the platform's repository, longer than its own gateway waits: merges were refused ("502 Bad Gateway" after
-          # ten seconds, "Merge already in progress", "The rule did not run because of a timeout"), and one was
-          # answered an error after it had been made. Websites' repositories merged in a second when measured, but
-          # nothing says the same cannot happen to one. So a failed call is read back before anything is concluded from it, and a fault on GitHub's side is
-          # tried again: four tries over six minutes. If GitHub still refuses, the run fails WITHOUT marking the
-          # request failed (the refused output, read by "Mark failed" below): the change stays approved with its
-          # preview, and the platform's publish recovery starts the publish again once, then hands the preview back
-          # to the owner in words (src/edits/publish-recovery.js). An answer that is not a fault (a conflict, a
-          # check) fails at once and is marked failed, as before.
-          # ONLY THE APPROVED COMMIT (2026-11-15). --match-head-commit: GitHub merges the branch only while its head is
-          # the commit the owner approved. A branch that moved after the check above (a repair finishing, a restage) is
-          # not merged and not marked failed: "moved" is read by the steps below, the refusal is recorded, and the
-          # platform hands the preview back to its owner.
-          [[ "$APPROVED" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No approved commit to publish."; exit 1; }
-          fault() { printf '%s' "$1" | grep -qiE 'HTTP 5[0-9][0-9]|status code: 5[0-9][0-9]|Bad Gateway|Server Error|Something went wrong|timed out|timeout|already in progress|rate limit'; }
-          attempt=1
-          until answer=$(gh pr merge "$BRANCH" --squash --delete-branch --match-head-commit "$APPROVED" 2>&1); do
-            echo "$answer"
-            read -r state head <<< "$(gh pr view "$BRANCH" --json state,headRefOid --jq '.state + " " + .headRefOid' 2>/dev/null || echo unread)"
-            if [ "$state" = MERGED ]; then echo "The pull request is merged, in spite of that answer."; answer=""; break; fi
-            if [ "$state" = OPEN ] && [ -n "$head" ] && [ "$head" != "$APPROVED" ]; then
-              { echo "moved=true"; echo "head=$head"; } >> "$GITHUB_OUTPUT"
-              echo "::error::Not published: the change's branch moved to $head after its owner approved $APPROVED. It stays approved; its owner is shown the preview again."
-              exit 1
-            fi
-            fault "$answer" || exit 1
-            if [ "$attempt" -ge 4 ]; then
-              echo "refused=true" >> "$GITHUB_OUTPUT"
-              echo "::error::GitHub refused to merge the approved change four times. It stays approved with its preview, and publishing is started again shortly."
-              exit 1
-            fi
-            sleep $(( attempt * 60 ))
-            attempt=$(( attempt + 1 ))
+          for script in publish-approved merge-readiness promote; do
+            git show "$GITHUB_SHA:scripts/managed-site/$script.mjs" > "$RUNNER_TEMP/$script.mjs"
           done
-          [ -z "$answer" ] || echo "$answer"
+          node "$RUNNER_TEMP/promote.mjs" merge
       - name: Deploy merged main branch
+        id: deploy
         env:
           GH_TOKEN: ${{ github.token }}
+          APPROVED: ${{ needs.find-request.outputs.approved_commit }}
+          APPROVED_BASE_COMMIT: ${{ needs.find-request.outputs.approved_base_commit }}
+          MERGE_COMMIT: ${{ steps.merge.outputs.merge_commit }}
+          BRANCH: ${{ needs.find-request.outputs.request_branch }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PLATFORM_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           git fetch origin main
           git checkout -B main origin/main
+          node "$RUNNER_TEMP/promote.mjs" verify
           if [[ -f package-lock.json ]]; then npm ci; else npm install --no-package-lock; fi
           npm run build --if-present
           npm run build:data --if-present
@@ -214,10 +192,20 @@ jobs:
           # so a failure stops the step rather than deploying a Worker of its own.
           hosting_args=""
           if [ -f scripts/managed-site/hosting.mjs ]; then hosting_args=$(node scripts/managed-site/hosting.mjs wrangler-args); fi
+          node "$RUNNER_TEMP/promote.mjs" verify
           # shellcheck disable=SC2086
           npx wrangler deploy --keep-vars $hosting_args
+          # Leave a newer request branch intact if a restage won the race.
+          if git push --force-with-lease="refs/heads/$BRANCH:$APPROVED" origin ":refs/heads/$BRANCH"; then
+            echo "removed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Request branch was not removed."
+          fi
       - name: Mark deployed
         env:
+          APPROVED_COMMIT: ${{ needs.find-request.outputs.approved_commit }}
+          APPROVED_BASE_COMMIT: ${{ needs.find-request.outputs.approved_base_commit }}
+          MERGE_COMMIT: ${{ steps.merge.outputs.merge_commit }}
           REQUEST_ID: ${{ needs.find-request.outputs.request_id }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -231,7 +219,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node scripts/managed-site/media-links.mjs --publish
       - name: Remove preview worker
-        if: ${{ needs.find-request.outputs.preview_worker_name != '' }}
+        if: ${{ steps.deploy.outputs.removed == 'true' && needs.find-request.outputs.preview_worker_name != '' }}
         id: preview_cleanup
         continue-on-error: true
         env:
@@ -242,6 +230,8 @@ jobs:
       - name: Record preview cleanup
         if: ${{ steps.preview_cleanup.outcome == 'success' }}
         env:
+          APPROVED_COMMIT: ${{ needs.find-request.outputs.approved_commit }}
+          APPROVED_BASE_COMMIT: ${{ needs.find-request.outputs.approved_base_commit }}
           REQUEST_ID: ${{ needs.find-request.outputs.request_id }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -255,12 +245,15 @@ jobs:
           CHANGED_FILES: ${{ steps.change.outputs.files }}
           CHANGE_SUMMARY: ${{ steps.change.outputs.summary }}
         run: node scripts/managed-site/record-change.mjs deployed
-      - name: Record a branch that moved
-        if: ${{ failure() && steps.merge.outputs.moved == 'true' }}
+      - name: Record why publishing was held
+        if: ${{ failure() && steps.merge.outputs.refusal != '' }}
         env:
           REQUEST_ID: ${{ needs.find-request.outputs.request_id }}
-          REFUSAL: branch_moved
+          REFUSAL: ${{ steps.merge.outputs.refusal }}
+          REFUSAL_DETAIL: ${{ steps.merge.outputs.detail }}
+          BASE_COMMIT: ${{ steps.merge.outputs.base }}
           APPROVED_COMMIT: ${{ needs.find-request.outputs.approved_commit }}
+          APPROVED_BASE_COMMIT: ${{ needs.find-request.outputs.approved_base_commit }}
           BRANCH_HEAD: ${{ steps.merge.outputs.head }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -272,9 +265,13 @@ jobs:
       # Not when GitHub refused the merge, or the branch moved: nothing about the change failed, and a request marked
       # failed is not handed back by the publish recovery (it reads approved requests that are still preview_ready).
       - name: Mark failed
-        if: ${{ failure() && steps.merge.outputs.refused != 'true' && steps.merge.outputs.moved != 'true' }}
+        if: ${{ failure() && steps.merge.outputs.refusal == '' }}
         env:
+          APPROVED_COMMIT: ${{ needs.find-request.outputs.approved_commit }}
+          APPROVED_BASE_COMMIT: ${{ needs.find-request.outputs.approved_base_commit }}
           REQUEST_ID: ${{ needs.find-request.outputs.request_id }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: node scripts/managed-site/update-request.mjs failed
+        run: |
+          git checkout -q "$GITHUB_SHA" -- scripts/managed-site
+          node scripts/managed-site/update-request.mjs failed

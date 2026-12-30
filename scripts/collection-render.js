@@ -9,7 +9,8 @@ import { cleanTarget } from "./newsletter-blocks.js";
 // 6: pages drawn block by block from the pattern their set shares, links between lists, pages that stay the
 // website's own, lists with no list page. 7: the website's own additions to the pages drawn here (pageAdditions).
 // 8: a page's own title for search results (searchTitle).
-export const COLLECTIONS_RENDER_VERSION = 8;
+// 9: verified migration items at their original addresses, including flat and nested paths.
+export const COLLECTIONS_RENDER_VERSION = 9;
 
 // look: "site" draws the list in the website's own design when one was kept from its pages (see
 // src/collections/collection-stencil.js); "simple" always uses the layout below. Without a kept design both are the simple layout.

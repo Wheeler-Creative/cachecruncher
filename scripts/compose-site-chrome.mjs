@@ -17463,7 +17463,7 @@ function nameOtherAddresses($2, proposed) {
     }
   }
 }
-function proposeTags(html, { route: route2 = "/", styles = "" } = {}) {
+function proposeTags(html, { route: route2 = "/", styles = "", allowPhrases = true } = {}) {
   const source = String(html ?? "");
   const $2 = load6(source, { sourceCodeLocationInfo: true, withStartIndices: true });
   const closest = closestIn($2);
@@ -17564,6 +17564,7 @@ function proposeTags(html, { route: route2 = "/", styles = "" } = {}) {
     return { suffix: n === 1 ? role2 : `${role2}-${n}`, ordinal: n };
   };
   const claimed = new Set(proposed.map((entry) => entry.node));
+  const copied = allowPhrases && $2("html[class*='ww-source-page-']").length > 0;
   const formattedNodes = /* @__PURE__ */ new Set();
   const inFormatted = (node) => {
     for (let at2 = node.parent; at2; at2 = at2.parent) if (formattedNodes.has(at2)) return true;
@@ -17580,7 +17581,32 @@ function proposeTags(html, { route: route2 = "/", styles = "" } = {}) {
     if (inFormatted(node)) continue;
     const hasElements = (node.children || []).some((child) => child.type === "tag");
     const formatted = hasElements && TEXT_TAGS.includes(node.tagName) ? formattedWords(node) : null;
-    if (hasElements && formatted === null) continue;
+    if (hasElements && formatted === null) {
+      if (copied && (node.tagName === "p" || node.tagName === "span" && closest(node, "p")) && !closest(node, `[${EDIT_ATTRIBUTE}], a, template, script, noscript, svg, form, [hidden], [aria-hidden='true'], [data-ww-event-template], [data-ww-update-template]`) && node.children.every((child) => child.type === "text" || child.type === "comment" || ["strong", "em", "i", "b", "a", "span", "small", "cite", "br", "ww-phrase"].includes(child.tagName))) {
+        for (const child of node.children) {
+          if (child.type !== "text") continue;
+          const current2 = child.data.trim();
+          if (current2.length > MAX_TEXT_LENGTH || !/[\p{L}\p{N}]/u.test(current2)) continue;
+          const { suffix: suffix2, ordinal: ordinal2 } = next(block, "phrase");
+          const key = `${stableHash(route2).slice(0, 6)}-${suffix2}`;
+          let id3 = slotId(block, key);
+          for (let n = 2; taken.has(id3); n += 1) id3 = slotId(block, `${key}-${n}`);
+          taken.add(id3);
+          proposed.push({
+            id: id3,
+            kind: current2.length > SINGLE_LINE_LENGTH ? "multiline" : "text",
+            current: current2,
+            label: `Paragraph text ${ordinal2}`,
+            group: sectionName(node, blocks, block, route2),
+            part: "text",
+            route: route2,
+            node: child,
+            offset: offsetOf(child)
+          });
+        }
+      }
+      continue;
+    }
     if (formatted !== null) formattedNodes.add(node);
     const words2 = formatted ?? element.text().replace(/\s+/g, " ").trim();
     if (!words2 || words2.length > MAX_TEXT_LENGTH) continue;
@@ -17954,9 +17980,14 @@ function sameFieldsAsTheirOriginal(proposals) {
     let root = twin;
     while (root.parent) root = root.parent;
     const path5 = [];
-    for (let step = proposal.node; step !== twin; step = step.parent) path5.unshift(elements(step.parent).indexOf(step));
+    const run = proposal.node.type === "text" ? proposal.node : null;
+    for (let step = run?.parent || proposal.node; step !== twin; step = step.parent) path5.unshift(elements(step.parent).indexOf(step));
     let same = find2(root, twin.attribs["data-ww-phone-of"]);
     for (const index of path5) same = same ? elements(same)[index] : null;
+    if (run && same) {
+      const original = same.children[run.parent.children.indexOf(run)];
+      same = original?.type === "text" && original.data === run.data ? original : null;
+    }
     const id2 = same && (ids.get(same) || same.attribs?.[EDIT_ATTRIBUTE]);
     if (id2) proposal.id = id2;
   }
@@ -17986,11 +18017,11 @@ function findTextRun(element, value) {
   }
   return null;
 }
-function tagContent(html, { route: route2 = "/", styles = "", chromeOnly = false } = {}) {
+function tagContent(html, { route: route2 = "/", styles = "", chromeOnly = false, allowPhrases = true } = {}) {
   const source = String(html ?? "");
   if (!source.trim()) return { html: source, tagged: [] };
   const $2 = load7(source, { sourceCodeLocationInfo: true, withStartIndices: true, withEndIndices: true });
-  const all = proposeTags(source, { route: route2, styles }).filter((proposal) => !chromeOnly || proposal.chrome);
+  const all = proposeTags(source, { route: route2, styles, allowPhrases: allowPhrases && !chromeOnly }).filter((proposal) => !chromeOnly || proposal.chrome);
   const declared = new Set(
     $2(`[${EDIT_ATTRIBUTE}]`).toArray().map((node) => String($2(node).attr(EDIT_ATTRIBUTE)))
   );
@@ -18024,8 +18055,9 @@ function tagContent(html, { route: route2 = "/", styles = "", chromeOnly = false
   const tagged = [];
   const labelled = /* @__PURE__ */ new Set();
   for (const proposal of proposals) {
+    const phrase = proposal.node.type === "text" ? textSpan(proposal.node) : null;
     const at2 = afterTagName(proposal.node);
-    if (at2 < 0) continue;
+    if (!phrase && at2 < 0) continue;
     const first = !labelled.has(proposal.id) && !declared.has(proposal.id);
     labelled.add(proposal.id);
     const parts = [
@@ -18046,7 +18078,16 @@ function tagContent(html, { route: route2 = "/", styles = "", chromeOnly = false
       // On the element, not once per id: it is how the site knows the saved words carry **bold** and *italic*.
       ...proposal.format ? [attribute(FORMAT_ATTRIBUTE, proposal.format)] : []
     ];
-    edits.push({ start: at2, end: at2, text: ` ${parts.join(" ")}` });
+    if (phrase) {
+      const raw = source.slice(...phrase);
+      const content = raw.replace(/^(?:\s|&(?:nbsp|#160|#xa0);)+|(?:\s|&(?:nbsp|#160|#xa0);)+$/gi, "");
+      const start = phrase[0] + raw.indexOf(content);
+      const end = start + content.length;
+      edits.push({ start, end: start, text: `<ww-phrase ${parts.join(" ")}>` });
+      edits.push({ start: end, end, text: "</ww-phrase>" });
+    } else {
+      edits.push({ start: at2, end: at2, text: ` ${parts.join(" ")}` });
+    }
     tagged.push(`${proposal.kind}:${proposal.id}`);
     if (proposal.part !== "link" || !proposal.shown) continue;
     const run = findTextRun(proposal.node, proposal.shown);

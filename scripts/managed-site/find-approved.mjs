@@ -4,12 +4,12 @@
 // fixed when they approved (edit_requests.approved_commit_sha), or, for a request approved before approvals fixed one,
 // the tested commit of the request's preview build. A branch that moved after approval (one of the platform's repairs
 // finishing, a late restage, a hand push) is refused here, before anything is built, and again by the merge itself
-// (gh pr merge --match-head-commit). A refusal is not a failure: the request stays approved, and the platform hands the
+// (the merge API's sha parameter). A refusal is not a failure: the request stays approved, and the platform hands the
 // preview back to its owner with the reason (src/edits/publish-recovery.js in the platform). The rules are the
 // platform's (src/edits/approved-commit.js), copied because this runs in the website's repository; a platform test
 // holds the two to the same answers.
 //
-// Outputs: request_id, request_branch, preview_worker_name, approved_commit, branch_head, refusal.
+// Outputs: request_id, request_branch, preview_worker_name, approved_commit, approved_base_commit, branch_head, refusal.
 import { existsSync, realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -20,7 +20,7 @@ const RETIRED_BUILD = new Set(["superseded", "cancelled", "deleted", "deployed",
 const enc = encodeURIComponent;
 
 // The head of a branch on the website's repository: its commit, null when the branch is gone, undefined when git
-// could not say (offline): the merge's --match-head-commit still holds the publish to the approved commit then.
+// could not say (offline): the merge's sha parameter still holds the publish to the approved commit then.
 export function remoteHead(branch, run = (args) => execFileSync("git", args, { encoding: "utf8" })) {
   if (!branch) return null;
   try {
@@ -78,7 +78,7 @@ export async function findApproved({ config, requestedId = "", fetchImpl = fetch
   const select = (fields) => `?${filters}&select=${enc(fields)}`;
   let requests;
   try {
-    requests = await rows(fetchImpl, "edit_requests", select("id,site_id,request_branch,preview_worker_name,approved_commit_sha,site_repositories(repo_slug)"));
+    requests = await rows(fetchImpl, "edit_requests", select("id,site_id,request_branch,preview_worker_name,approved_commit_sha,planning_context,site_repositories(repo_slug)"));
   } catch (error) {
     // A platform database from before approvals fixed a commit has no such column; such a request is published from
     // its preview build's tested commit.
@@ -91,7 +91,9 @@ export async function findApproved({ config, requestedId = "", fetchImpl = fetch
   let branchHead;
   for (const item of eligible) {
     const found = head(item.request_branch);
-    if (found === null) continue; // its branch is gone
+    // A previous merge may already have removed the branch. For a specific dispatch, let the
+    // merge step check the PR before deciding whether to resume the deployment.
+    if (found === null && !requestedId) continue;
     request = item;
     branchHead = found;
     break;
@@ -104,8 +106,10 @@ export async function findApproved({ config, requestedId = "", fetchImpl = fetch
   }
 
   const { commit, refused } = await commitToPublish(request, fetchImpl);
-  // When git could not read the branch, the merge's --match-head-commit is what holds the publish to the commit.
-  const refusal = publishRefusal({ approved: commit, branchHead: branchHead === undefined ? commit : branchHead, refused });
+  // When git could not read the branch, the merge's sha parameter is what holds the publish to the commit.
+  const base = request.planning_context?.approvedBaseCommit;
+  const refusal = publishRefusal({ approved: commit, branchHead: branchHead ?? commit,
+    refused: refused || (base != null && !COMMIT.test(base) ? "merge_unknown" : null) });
   log(refusal
     ? `Approved request ${request.id} is not published: ${refusal.reason} (approved ${refusal.approvedCommit || "none"}, branch at ${refusal.branchHead || "unknown"})`
     : `Found approved request ${request.id} at ${commit}`);
@@ -114,6 +118,7 @@ export async function findApproved({ config, requestedId = "", fetchImpl = fetch
     request_branch: request.request_branch,
     preview_worker_name: request.preview_worker_name || "",
     approved_commit: commit || "",
+    ...(COMMIT.test(base || "") ? { approved_base_commit: base } : {}),
     branch_head: branchHead || "",
     refusal: refusal?.reason || ""
   };

@@ -38,6 +38,18 @@ const plainObject = (value) => (value && typeof value === "object" && !Array.isA
 const own = (object, key) => (Object.hasOwn(object, key) && typeof object[key] === "string" ? object[key] : "");
 const pagePath = (value) => (typeof value === "string" && PATH.test(value) && !PRIVATE_PATH.test(value) ? value : null);
 
+// Use the visitor request for website events. Never trust the hidden field to provide a browser.
+export const metaBrowser = (value) => typeof value === "string" && /^Mozilla\/5\.0 [\x20-\x7e]{5,480}$/.test(value) && !/[@<>]/.test(value) ? value : "";
+function fromWebsite(raw, request) {
+  const checked = readSource(raw, { noClicks: refusesClicks(request) });
+  if (checked?.click?.fbclid) {
+    const browser = metaBrowser(request?.headers?.get?.("user-agent"));
+    if (browser && Object.keys(checked.click).length === 1) checked.browser = browser;
+    else delete checked.browser;
+  }
+  return checked;
+}
+
 // The facts as they may be kept, or null when there are none to read. `noClicks` takes every ad click code out.
 export function readSource(raw, { noClicks = false } = {}) {
   try {
@@ -58,6 +70,7 @@ export function readSource(raw, { noClicks = false } = {}) {
       // "self" says nothing about where the visit came from, and so does a referrer of the wrong shape.
       referrer: !referrer ? null : HOST.test(referrer) ? referrer : "self",
       utm: Object.keys(utm).length ? utm : null, click: Object.keys(click).length ? click : null,
+      ...(click.fbclid && Object.keys(click).length === 1 && metaBrowser(value.b) ? { browser: value.b } : {}),
       adBy: PLATFORMS.includes(value.a) ? value.a : null
     };
   } catch { return null; }
@@ -66,9 +79,9 @@ export function readSource(raw, { noClicks = false } = {}) {
 // The facts back as the header the website's server sends on.
 export function sourceHeader(source) {
   if (!source) return "";
-  const text = encodeURIComponent(JSON.stringify({ v: 1, ...(source.page ? { p: source.page } : {}), ...(source.firstPage ? { f: source.firstPage } : {}),
+  const text = encodeURIComponent(JSON.stringify({ v: 1, ...(source.click?.fbclid && metaBrowser(source.browser) ? { b: source.browser } : {}), ...(source.page ? { p: source.page } : {}), ...(source.firstPage ? { f: source.firstPage } : {}),
     ...(source.referrer ? { r: source.referrer } : {}), ...(source.utm ? { u: source.utm } : {}), ...(source.adBy ? { a: source.adBy } : {}), ...(source.click ? { c: source.click } : {}) }));
-  return text.length <= MOST ? text : "";
+  return text.length <= MOST ? text : source.browser ? sourceHeader({ ...source, browser: null }) : "";
 }
 
 // ── The rules ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -185,7 +198,7 @@ export function withCheckedSource(request) {
   try {
     const raw = request.headers.get(LEAD_SOURCE_HEADER);
     if (raw === null) return request;
-    const checked = sourceHeader(readSource(raw, { noClicks: refusesClicks(request) }));
+    const checked = sourceHeader(fromWebsite(raw, request));
     const headers = new Headers(request.headers);
     if (checked) headers.set(LEAD_SOURCE_HEADER, checked); else headers.delete(LEAD_SOURCE_HEADER);
     return new Request(request, { headers });
@@ -200,7 +213,7 @@ export function takeSource(body, request) {
     delete body[LEAD_SOURCE_FIELD];
   }
   try {
-    return readSource(request?.headers?.get?.(LEAD_SOURCE_HEADER) || (typeof raw === "string" ? raw : ""), { noClicks: refusesClicks(request) });
+    return fromWebsite(request?.headers?.get?.(LEAD_SOURCE_HEADER) || (typeof raw === "string" ? raw : ""), request);
   } catch { return null; }
 }
 export const passSource = (source) => {
@@ -316,16 +329,16 @@ export const leadSourceScript = (europe = null) => `(function () { var country =
 export function leadSourceAsset(request) {
   if (new URL(request.url).pathname !== LEAD_SOURCE_PATH || !["GET", "HEAD"].includes(request.method)) return null;
   return new Response(request.method === "HEAD" ? null : leadSourceScript(inEurope(request)), { headers: {
-    "content-type": "text/javascript; charset=utf-8", "cache-control": "private, max-age=600", "x-content-type-options": "nosniff", "x-ww-source-version": String(LEAD_SOURCE_VERSION) } });
+    "content-type": "text/javascript; charset=utf-8", "cache-control": "private, max-age=600", "x-content-type-options": "nosniff", "x-ww-source-version": String(LEAD_SOURCE_VERSION), "x-ww-meta-website": "1" } });
 }
 
 // A website's own privacy page gains one paragraph, unless it already has it (as it does for its forms' spam check,
 // scripts/form-check-rewriter.js).
 const PRIVACY_PATH = /(?:^|\/)(?:privacy|privacy-policy|privacy-notice|gizlilik|gizlilik-politikasi|privacidad|politica-de-privacidad|aviso-de-privacidad)(?:\.html)?\/?$/i;
 export const LEAD_SOURCE_PRIVACY = Object.freeze({
-  en: "When you send a form, sign up, reply to an invitation, book or order on this website, we also receive how you found it: the website or ad that brought you here, the first page you opened and the page you were on. Your browser keeps this only until you close the tab, and it is not sent if you do none of these things. We also keep a scrambled form of your email address or phone number, different for every website and impossible to read back, so a returning person can be told from a new one. If you came from an ad, we may tell the company that showed it (such as Google or Meta) that the visit led to an inquiry, a booking or a sale, with its time, its value and the ad's click code. We never send them your name, contact details or message. If your browser sends the Global Privacy Control signal, or you are in the European Economic Area, the United Kingdom or Switzerland, no ad click code is kept or shared. You can opt out of personalized ads at aboutads.info/choices. We delete these records after 13 months. We also keep daily totals of visits (by page, where visitors came from, type of device, hour and country) for as long as this website is hosted where it is now. We keep monthly totals of how many people got in touch, how, and where they came from, for just as long; neither holds anything about any one person.",
-  es: "Cuando envías un formulario, te registras, respondes a una invitación, reservas o haces un pedido en este sitio web, también recibimos cómo lo encontraste: el sitio web o el anuncio que te trajo, la primera página que abriste y la página en la que estabas. Tu navegador guarda esto solo hasta que cierras la pestaña, y no se envía si no haces ninguna de estas cosas. También guardamos una forma codificada de tu correo electrónico o número de teléfono, distinta para cada sitio web e imposible de volver a leer, para distinguir a una persona que regresa de una nueva. Si llegaste por un anuncio, podemos decirle a la empresa que lo mostró (como Google o Meta) que la visita llevó a una consulta, una reserva o una venta, con su hora, su valor y el código de clic del anuncio. Nunca les enviamos tu nombre, tus datos de contacto ni tu mensaje. Si tu navegador envía la señal Global Privacy Control, o estás en el Espacio Económico Europeo, el Reino Unido o Suiza, no se guarda ni se comparte ningún código de clic. Puedes rechazar los anuncios personalizados en aboutads.info/choices. Eliminamos estos registros después de 13 meses. También guardamos totales diarios de visitas (por página, de dónde llegaron los visitantes, tipo de dispositivo, hora y país) mientras este sitio web siga alojado donde está ahora. Durante el mismo tiempo guardamos totales mensuales de cuántas personas se pusieron en contacto, cómo y desde dónde llegaron; ninguno contiene nada sobre una persona en particular.",
-  tr: "Bu web sitesinde bir form gönderdiğinizde, kaydolduğunuzda, bir davete yanıt verdiğinizde, rezervasyon yaptığınızda veya sipariş verdiğinizde, siteyi nasıl bulduğunuzu da alırız: sizi buraya getiren web sitesi veya reklam, açtığınız ilk sayfa ve bulunduğunuz sayfa. Tarayıcınız bunu yalnızca sekmeyi kapatana kadar saklar; bunlardan hiçbirini yapmazsanız gönderilmez. Ayrıca, daha önce gelmiş bir kişiyi yeni bir kişiden ayırt edebilmek için e-posta adresinizin veya telefon numaranızın her web sitesinde farklı olan ve geri okunamayan karıştırılmış bir biçimini saklarız. Bir reklamdan geldiyseniz, reklamı gösteren şirkete (Google veya Meta gibi) ziyaretin bir talep, rezervasyon veya satışla sonuçlandığını; zamanı, değeri ve reklamın tıklama koduyla birlikte bildirebiliriz. Adınızı, iletişim bilgilerinizi veya mesajınızı onlara asla göndermeyiz. Tarayıcınız Global Privacy Control sinyali gönderiyorsa ya da Avrupa Ekonomik Alanı, Birleşik Krallık veya İsviçre'deyseniz hiçbir reklam tıklama kodu saklanmaz veya paylaşılmaz. Kişiselleştirilmiş reklamları aboutads.info/choices adresinden reddedebilirsiniz. Bu kayıtları 13 ay sonra sileriz. Ayrıca bu web sitesi şu anki yerinde barındırıldığı sürece günlük ziyaret toplamlarını (sayfaya, ziyaretçilerin nereden geldiğine, cihaz türüne, saate ve ülkeye göre) tutarız. Kaç kişinin iletişime geçtiğine, bunu nasıl yaptığına ve nereden geldiğine ilişkin aylık toplamları da aynı süre boyunca tutarız; ikisi de tek bir kişi hakkında hiçbir bilgi içermez."
+  en: "When you send a form, sign up, reply to an invitation, book or order on this website, we also receive how you found it: the website or ad that brought you here, the first page you opened and the page you were on. Your browser keeps this only until you close the tab, and it is not sent if you do none of these things. We also keep a scrambled form of your email address or phone number, different for every website and impossible to read back, so a returning person can be told from a new one. If you came from an ad, we may tell the company that showed it (such as Google or Meta) that the visit led to an inquiry, a booking or a sale, with its time, its value and the ad's click code. We never send them your name, contact details or message. If your browser sends the Global Privacy Control signal, or you are in the European Economic Area, the United Kingdom or Switzerland, no ad click code is kept or shared. You can opt out of personalized ads at aboutads.info/choices. We delete these records after 13 months. We also keep daily totals of visits (by page, where visitors came from, type of device, hour and country) for as long as this website is hosted where it is now. We keep monthly totals of how many people got in touch, how, and where they came from, for just as long; neither holds anything about any one person. For eligible Facebook and Instagram ad results we may also send Meta the website address and your browser’s user agent. We keep the user agent with the click code for up to 90 days.",
+  es: "Cuando envías un formulario, te registras, respondes a una invitación, reservas o haces un pedido en este sitio web, también recibimos cómo lo encontraste: el sitio web o el anuncio que te trajo, la primera página que abriste y la página en la que estabas. Tu navegador guarda esto solo hasta que cierras la pestaña, y no se envía si no haces ninguna de estas cosas. También guardamos una forma codificada de tu correo electrónico o número de teléfono, distinta para cada sitio web e imposible de volver a leer, para distinguir a una persona que regresa de una nueva. Si llegaste por un anuncio, podemos decirle a la empresa que lo mostró (como Google o Meta) que la visita llevó a una consulta, una reserva o una venta, con su hora, su valor y el código de clic del anuncio. Nunca les enviamos tu nombre, tus datos de contacto ni tu mensaje. Si tu navegador envía la señal Global Privacy Control, o estás en el Espacio Económico Europeo, el Reino Unido o Suiza, no se guarda ni se comparte ningún código de clic. Puedes rechazar los anuncios personalizados en aboutads.info/choices. Eliminamos estos registros después de 13 meses. También guardamos totales diarios de visitas (por página, de dónde llegaron los visitantes, tipo de dispositivo, hora y país) mientras este sitio web siga alojado donde está ahora. Durante el mismo tiempo guardamos totales mensuales de cuántas personas se pusieron en contacto, cómo y desde dónde llegaron; ninguno contiene nada sobre una persona en particular. Para resultados de anuncios de Facebook e Instagram que cumplan los requisitos, también podemos enviar a Meta la dirección del sitio y el agente de usuario del navegador. Guardamos este último con el código de clic hasta 90 días.",
+  tr: "Bu web sitesinde bir form gönderdiğinizde, kaydolduğunuzda, bir davete yanıt verdiğinizde, rezervasyon yaptığınızda veya sipariş verdiğinizde, siteyi nasıl bulduğunuzu da alırız: sizi buraya getiren web sitesi veya reklam, açtığınız ilk sayfa ve bulunduğunuz sayfa. Tarayıcınız bunu yalnızca sekmeyi kapatana kadar saklar; bunlardan hiçbirini yapmazsanız gönderilmez. Ayrıca, daha önce gelmiş bir kişiyi yeni bir kişiden ayırt edebilmek için e-posta adresinizin veya telefon numaranızın her web sitesinde farklı olan ve geri okunamayan karıştırılmış bir biçimini saklarız. Bir reklamdan geldiyseniz, reklamı gösteren şirkete (Google veya Meta gibi) ziyaretin bir talep, rezervasyon veya satışla sonuçlandığını; zamanı, değeri ve reklamın tıklama koduyla birlikte bildirebiliriz. Adınızı, iletişim bilgilerinizi veya mesajınızı onlara asla göndermeyiz. Tarayıcınız Global Privacy Control sinyali gönderiyorsa ya da Avrupa Ekonomik Alanı, Birleşik Krallık veya İsviçre'deyseniz hiçbir reklam tıklama kodu saklanmaz veya paylaşılmaz. Kişiselleştirilmiş reklamları aboutads.info/choices adresinden reddedebilirsiniz. Bu kayıtları 13 ay sonra sileriz. Ayrıca bu web sitesi şu anki yerinde barındırıldığı sürece günlük ziyaret toplamlarını (sayfaya, ziyaretçilerin nereden geldiğine, cihaz türüne, saate ve ülkeye göre) tutarız. Kaç kişinin iletişime geçtiğine, bunu nasıl yaptığına ve nereden geldiğine ilişkin aylık toplamları da aynı süre boyunca tutarız; ikisi de tek bir kişi hakkında hiçbir bilgi içermez. Uygun Facebook ve Instagram reklam sonuçları için site adresini ve tarayıcının kullanıcı aracısı bilgisini de Meta ile paylaşabiliriz. Bu bilgiyi tıklama koduyla birlikte en fazla 90 gün saklarız."
 });
 
 // The script on a page, and the paragraph on a privacy page.

@@ -58,14 +58,23 @@ export function parseCollectionsIndex(text) {
         const noListPage = (Array.isArray(list.noListPage) ? list.noListPage : []).map(String).filter((code) => paths[code] !== undefined);
         return { ...list, paths, listPaths, places, noListPage, stencils: Array.isArray(list.stencils) ? list.stencils.map(String) : [] };
       });
-    const redirects = new Map();
+    const redirects = new Map(), originals = new Map();
     for (const list of collections) {
+      // Verified migration records may be anywhere on the site. Only their exact published addresses are theirs,
+      // never the rest of their folder, and never a page left to the website itself.
+      for (const item of list.items) {
+        if (item.keepPath !== true || item.own || !list.paths[languageOf(item)] || typeof item.path !== "string") continue;
+        const path = decoded(item.path);
+        if (/^\/(?:[^\s/"'<>?#\\%]+\/)+$/.test(path) && !/\/\.{1,2}\//.test(path)) {
+          originals.set(path, { list, item, language: languageOf(item) });
+        }
+      }
       const bases = Object.values(list.paths);
       for (const [from, to] of Object.entries(list.redirects || {})) {
         if (String(from).startsWith("/") && !String(from).startsWith("//") && bases.some((base) => String(to).startsWith(base))) redirects.set(from, to);
       }
     }
-    return { collections, redirects, language: String(index?.language || ""), languages };
+    return { collections, redirects, ...(originals.size ? { originals } : {}), language: String(index?.language || ""), languages };
   } catch { return { collections: [], redirects: new Map(), language: "", languages: [] }; }
 }
 
@@ -109,6 +118,8 @@ export function collectionRoute(pathname, index) {
       if (item) return path.endsWith("/") ? { list, item, language } : { redirect: item.path };
     }
   }
+  const original = index.originals?.get(folder);
+  if (original) return path.endsWith("/") ? original : { redirect: original.item.path };
   return null;
 }
 
@@ -494,8 +505,8 @@ export function collectionSitemap(xml, index, origin) {
   const listed = new Set([...text.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/g)].map((match) => decoded(hrefPath(match[1]))));
   const add = index.collections.flatMap((list) => [
     ...Object.entries(list.listPaths).filter(([code]) => !list.noListPage.includes(code) && list.items.some((item) => languageOf(item) === code)).map(([, path]) => ({ path })),
-    ...list.items.map((item) => ({ path: item.path, date: item.date }))])
-    .filter((entry) => entry.path && !listed.has(entry.path))
-    .map((entry) => `<url><loc>${escape(origin + encodeURI(entry.path))}</loc>${entry.date ? `<lastmod>${escape(entry.date)}</lastmod>` : ""}</url>`).join("");
+    ...list.items.map((item) => ({ path: item.path, date: item.date, keepPath: item.keepPath }))])
+    .filter((entry) => entry.path && !listed.has(entry.keepPath ? decoded(entry.path) : entry.path))
+    .map((entry) => `<url><loc>${escape(origin + (entry.keepPath ? new URL(entry.path, origin).pathname : encodeURI(entry.path)))}</loc>${entry.date ? `<lastmod>${escape(entry.date)}</lastmod>` : ""}</url>`).join("");
   return add && text.includes("</urlset>") ? text.replace("</urlset>", `${add}</urlset>`) : text;
 }

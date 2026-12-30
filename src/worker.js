@@ -3038,18 +3038,24 @@ const { routeRsvp } = (function createRsvpRuntime({ siteId, siteName, platformOr
 })({ siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN, version: 3 });
 
 // The website's icon (docs/site-icon.md): the picture the owner chose, or the website's initials on its own button
-// colour, drawn here. The choice is a small public record in storage, read at most once a minute, so it takes effect
-// without a new version of this code. A page that already names an icon keeps it unless the owner chose one.
-let siteIconCache = null;
-async function siteIconSettings(env) {
-  if (siteIconCache && Date.now() - siteIconCache.at < 60000) return siteIconCache.value;
-  let value = null;
+// colour, drawn here. Share the warm read with this request only. A different page or an older icon URL
+// must see a new selection right away, including a reset back to initials.
+const iconReads = new WeakMap();
+let lastSiteIcon = null;
+async function readSiteIconSettings(env) {
   try {
     const object = env.MEDIA ? await env.MEDIA.get("site-integrations/" + CONTACT_SITE_ID + "/icon.json") : null;
-    value = object ? await object.json() : null;
-  } catch { value = null; }
-  siteIconCache = { at: Date.now(), value };
-  return value;
+    const settings = object ? await object.json() : null;
+    lastSiteIcon = settings;
+    return { settings, failed: false };
+  } catch {
+    // Never remember a failed read as a reset. Retry on the next request.
+    return { settings: lastSiteIcon, failed: true };
+  }
+}
+function siteIconSettings(env, request) {
+  if (!iconReads.has(request)) iconReads.set(request, readSiteIconSettings(env));
+  return iconReads.get(request);
 }
 // The brand kit's picture for shared links (docs/brand-kit-plan.md): a page with no og:image of its own gets it. One the
 // owner chose is also the home page's, and takes the place of any the build picked by itself (data-ww-auto,
@@ -3105,47 +3111,81 @@ async function siteIconObject(env, mediaPath) {
   if (shared) return shared;
   return env.PHOTOS && relative.indexOf("photos/") === 0 && relative.indexOf("..") < 0 ? env.PHOTOS.get(relative) : null;
 }
-async function serveSiteIcon(env, size) {
-  const settings = await siteIconSettings(env);
-  if (settings && settings.mediaPath && (env.MEDIA || env.PHOTOS)) {
-    const object = await siteIconObject(env, settings.mediaPath);
-    if (object) {
+function siteIconVersion(settings) {
+  // New URL for existing selections too: older workers cached initials under a picture's URL.
+  return settings && settings.updatedAt ? "2-" + settings.updatedAt : "1";
+}
+function iconUnavailable() {
+  return new Response(null, { status: 503, headers: { "cache-control": "no-store", "retry-after": "5" } });
+}
+async function serveSiteIcon(env, size, url, { settings, failed }) {
+  if (!settings?.mediaPath) {
+    if (failed) return iconUnavailable();
+    return new Response(siteIconSvg(settings), { headers: { "content-type": "image/svg+xml; charset=utf-8", "cache-control": "no-store" } });
+  }
+  // Revalidate aliases and old versions. Only cache a picture under its own version.
+  const cache = failed ? "no-store" : url.searchParams.get("v") === siteIconVersion(settings) ? "public, max-age=3600" : "no-cache";
+  try {
+    let object = await siteIconObject(env, settings.mediaPath);
+    if (!object) return iconUnavailable();
+    if (env.IMAGES) {
       try {
-        if (!env.IMAGES) throw new Error("no images binding");
         const result = await env.IMAGES.input(object.body).transform({ width: size, height: size, fit: "cover" }).output({ format: "image/png" });
         const response = result.response();
-        response.headers.set("cache-control", "public, max-age=3600");
+        if (!response.ok) throw new Error("Icon resizing failed");
+        response.headers.set("cache-control", cache);
         return response;
       } catch {
-        const original = await siteIconObject(env, settings.mediaPath);
-        if (original) {
-          const headers = new Headers({ "cache-control": "public, max-age=3600" });
-          if (original.httpMetadata && original.httpMetadata.contentType) headers.set("content-type", original.httpMetadata.contentType);
-          return new Response(original.body, { headers });
-        }
+        object = await siteIconObject(env, settings.mediaPath);
+        if (!object) return iconUnavailable();
       }
     }
-  }
-  return new Response(siteIconSvg(settings), { headers: { "content-type": "image/svg+xml; charset=utf-8", "cache-control": "public, max-age=3600" } });
+    const headers = new Headers({ "cache-control": cache });
+    if (object.httpMetadata?.contentType) headers.set("content-type", object.httpMetadata.contentType);
+    return new Response(object.body, { headers });
+  } catch { return iconUnavailable(); }
+}
+// Browsers also probe these names directly, even when the page supplies a link.
+function iconRequestSize(url) {
+  if (url.pathname === "/_ww/icon") return Math.min(512, Math.max(16, parseInt(url.searchParams.get("size"), 10) || 64));
+  const match = /^\/(favicon|apple-touch-icon)(?:-(\d+)(?:x\d+)?)?(?:-precomposed)?\.(?:ico|png|svg)$/i.exec(url.pathname);
+  return match ? Math.min(512, Math.max(16, Number(match[2]) || (match[1].toLowerCase() === "favicon" ? 48 : 180))) : 0;
+}
+// A local web app manifest can supply a third icon to a phone. Keep the app identity, shortcuts,
+// start URL and other settings. Never fetch a manifest from a URL supplied by a page.
+function iconManifestPath(path) {
+  return /(?:\.webmanifest|\/manifest\.json)$/i.test(path);
+}
+async function withManifestIcon(response, version) {
+  if (Number(response.headers.get("content-length")) > 256000) return response;
+  const app = await response.clone().json().catch(() => null);
+  if (!Array.isArray(app?.icons) || !(app.name || app.short_name || app.start_url)) return response;
+  app.icons = [192, 512].map(size => ({ src: "/_ww/icon?size=" + size + "&v=" + version, sizes: size + "x" + size }));
+  const headers = new Headers(response.headers);
+  for (const name of ["content-length", "content-encoding", "etag", "last-modified", "content-md5"]) headers.delete(name);
+  headers.set("cache-control", "no-store");
+  return new Response(JSON.stringify(app), { headers });
 }
 function withSiteIcon(handler) {
   return {
     async fetch(request, env, ctx) {
       const url = new URL(request.url);
-      if (url.pathname === "/_ww/icon" && (request.method === "GET" || request.method === "HEAD")) {
-        const size = Math.min(256, Math.max(16, parseInt(url.searchParams.get("size") || "64", 10) || 64));
-        return serveSiteIcon(env, size);
-      }
-      if (url.pathname === "/favicon.ico" && request.method === "GET") {
-        const settings = await siteIconSettings(env);
-        if (settings && settings.mediaPath) return serveSiteIcon(env, 48);
+      const size = iconRequestSize(url);
+      if (size && (request.method === "GET" || request.method === "HEAD")) {
+        const read = await siteIconSettings(env, request);
+        if (url.pathname === "/_ww/icon" || read.failed || read.settings?.mediaPath || read.settings?.useDefault) {
+          return serveSiteIcon(env, size, url, read);
+        }
       }
       const response = await handler.fetch(request, env, ctx);
-      if (request.method !== "GET" || response.status !== 200 || typeof HTMLRewriter === "undefined"
-        || !String(response.headers.get("content-type") || "").includes("text/html")) return response;
-      const settings = await siteIconSettings(env);
-      const chosen = Boolean(settings && settings.mediaPath);
-      const version = encodeURIComponent(String((settings && settings.updatedAt) || "1"));
+      if (request.method !== "GET" || response.status !== 200) return response;
+      const type = String(response.headers.get("content-type") || "").toLowerCase();
+      const manifest = !url.pathname.startsWith("/api/") && iconManifestPath(url.pathname) && (type.includes("application/manifest+json") || type.includes("application/json"));
+      if (!manifest && (typeof HTMLRewriter === "undefined" || !type.includes("text/html"))) return response;
+      const { settings, failed } = await siteIconSettings(env, request);
+      const chosen = Boolean(settings?.mediaPath || settings?.useDefault);
+      const version = encodeURIComponent(siteIconVersion(settings));
+      if (manifest) return chosen ? withManifestIcon(response, version) : response;
       const brand = await siteBrandSettings(env);
       const share = siteSharePath(brand);
       const ownerShare = Boolean(share) && brand.share.source === "owner";
@@ -3154,8 +3194,21 @@ function withSiteIcon(handler) {
       let hasShare = false;
       return new HTMLRewriter()
         .on("link[rel]", { element(element) {
-          if (!/icon/i.test(element.getAttribute("rel") || "")) return;
+          if (chosen && element.getAttribute("rel")?.toLowerCase() === "manifest") {
+            const href = element.getAttribute("href");
+            if (href && !href.includes("?") && !href.includes("#") && iconManifestPath(href)) {
+              try {
+                if (new URL(href, url).origin === url.origin) element.setAttribute("href", href + "?ww-icon=" + version);
+              } catch { /* Leave invalid addresses alone. */ }
+            }
+          }
+          if (!/(?:^|\s)(?:icon|apple-touch-icon(?:-precomposed)?|mask-icon)(?:\s|$)/i.test(element.getAttribute("rel") || "")) return;
           if (chosen) element.remove(); else hasIcon = true;
+        } })
+        .on("meta[name]", { element(element) {
+          if (chosen && /^msapplication-TileImage$/i.test(element.getAttribute("name") || "")) {
+            element.setAttribute("content", "/_ww/icon?size=144&v=" + version);
+          }
         } })
         .on('meta[property="og:image"], meta[name="twitter:image"]', { element(element) {
           if (ownerShare && (url.pathname === "/" || element.getAttribute("data-ww-auto") !== null)) element.setAttribute("content", shareUrl);
@@ -3164,7 +3217,7 @@ function withSiteIcon(handler) {
         .on("head", { element(element) {
           element.onEndTag((end) => {
             if (chosen) end.before('<link rel="icon" href="/_ww/icon?v=' + version + '"><link rel="apple-touch-icon" href="/_ww/icon?size=180&v=' + version + '">', { html: true });
-            else if (!hasIcon) end.before('<link rel="icon" href="/_ww/icon?v=' + version + '">', { html: true });
+            else if (!hasIcon && !failed) end.before('<link rel="icon" href="/_ww/icon?v=' + version + '">', { html: true });
             if (shareUrl && !hasShare) end.before('<meta property="og:image" content="' + shareUrl.replace(/"/g, "&quot;") + '"><meta name="twitter:image" content="' + shareUrl.replace(/"/g, "&quot;") + '">', { html: true });
           });
         } })
@@ -3377,7 +3430,7 @@ export default withSiteContent(siteHandler, {
   // This Worker takes sign-up forms at /api/join, so the content layer draws them (public/signup-forms-site.js).
   joinFormCheck: (env, language) => signupFormCheck(env, language, "join"),
   // What this Worker reads for a page, read while the content layer reads its own: one wait instead of five in a row.
-  warm: (env, request, ctx) => Promise.all([readCommerceSnapshot(env, ctx), readEventSnapshot(env), siteIconSettings(env), siteBrandSettings(env), siteSignupsSettings(env)].map((read) => read.catch(() => null))),
+  warm: (env, request, ctx) => Promise.all([readCommerceSnapshot(env, ctx), readEventSnapshot(env), siteIconSettings(env, request), siteBrandSettings(env), siteSignupsSettings(env)].map((read) => read.catch(() => null))),
   // This Worker takes where a visit started out of its forms and carries it on, so its pages may send it (public/lead-source-site.js).
   leadSource: true
 });
