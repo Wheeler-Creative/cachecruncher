@@ -55,6 +55,179 @@ const CONTACT_RATE_SALT = "3ede3976d99d2c3df76ceecec0b06ffa78073b193cb19f77bcd6d
 // are donor bookmarks, links in grant applications and search rankings; cleaning
 // a URL without redirecting the old one is a 404 with better spelling.
 const REDIRECTS = {};
+const imageVariants = (function createImageVariants(prefix, inspectWebp, maxOutput, lightBytes) {
+  const sizes = new Set([160, 240, 480, 640, 800, 1080, 1200, 1280, 1600, 2000]);
+  const encoder = new TextEncoder();
+  const etag = value => typeof value === "string" ? value.replace(/^"([^"]+)"$/, "$1") : "";
+
+  async function digest(value) {
+    const buffer = await crypto.subtle.digest("SHA-256", encoder.encode(value));
+    return Array.from(new Uint8Array(buffer), b => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function key(sourceKey, sourceEtag, width) {
+    const tag = etag(sourceEtag);
+    if (!sizes.has(width) || typeof sourceKey !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(tag)
+      || !/^sites\/[a-zA-Z0-9_-]{1,80}\/(?!meta\/|snapshots\/|blueprints\/|source\/|pages\/|sitemaps\/).+\.(?:webp|jpe?g|png|avif)$/i.test(sourceKey)
+      || !sourceKey.startsWith("sites/") || /[\\\p{Cc}]/u.test(sourceKey)
+      || sourceKey.split("/").some(part => !part || part === "." || part === "..")
+      || encoder.encode(sourceKey).length > 768) return "";
+    const [pathHash, versionHash] = await Promise.all([digest(sourceKey), digest(tag)]);
+    return prefix + sourceKey.split("/")[1] + "/" + pathHash + "/" + versionHash + "/" + width + ".webp";
+  }
+  function acceptsWebp(request) {
+    return (request.headers.get("accept") || "").split(",").some(part => {
+      const [mime, ...params] = part.toLowerCase().trim().split(";");
+      return mime.trim() === "image/webp" && params.every(param => !/^\s*q\s*=/.test(param) || Number(param.split("=")[1]) > 0);
+    });
+  }
+
+  // Only the normal scale-down WebP, quality 80. Never let arbitrary query strings populate storage.
+  function defaultRecipe(url, portal = false) {
+    for (const name of url.searchParams.keys()) {
+      if (name !== "w" && !(portal && ["siteId", "key", "name"].includes(name))) return false;
+    }
+    const widths = url.searchParams.getAll("w");
+    return !widths.length || (widths.length === 1 && /^[1-9]\d{0,6}$/.test(widths[0]));
+  }
+
+  function matches(original, dims) {
+    const stored = original.customMetadata || {};
+    if (stored["ww-width"] === undefined && stored["ww-height"] === undefined) return true;
+    return Number(stored["ww-width"]) === dims.width && Number(stored["ww-height"]) === dims.height;
+  }
+
+  // The authorized source has already been read. Looking at small WebPs only consumes a bounded body.
+  // Return the replayable bytes even if the header or stored dimensions cannot be trusted.
+  async function prepare(bucket, sourceKey, original, width, webp) {
+    const type = original.httpMetadata?.contentType?.split(";")[0].toLowerCase();
+    const result = {};
+    if (!width || !(original.size > 0) || !/^image\/(?:webp|jpe?g|png|avif)$/.test(type)) return result;
+    if (webp && original.size <= lightBytes && type === "image/webp" && /\.webp$/i.test(sourceKey)) {
+      const bytes = await original.arrayBuffer();
+      result.bytes = bytes;
+      const dims = bytes.byteLength === original.size && inspectWebp(bytes);
+      if (dims && dims.width <= width && dims.height <= 2000 && matches(original, dims)) {
+        result.response = new Response(bytes, { headers: { "content-type": "image/webp" } });
+        return result;
+      }
+    }
+    if (!original.etag || typeof bucket.put !== "function") return result;
+    try {
+      const sourceEtag = etag(original.etag);
+      const address = await key(sourceKey, sourceEtag, width);
+      if (!address) return result;
+      result.preset = true;
+      const customMetadata = { sourceKey, sourceEtag };
+      // A short claim coalesces simultaneous misses across locations. Keep it separate from the final WebP:
+      // R2 rate-limits writes to the same name, and a failed encoder must never become a cached response.
+      const pendingKey = address + ".pending";
+      const createOnly = { etagDoesNotMatch: "*" };
+      const expires = Date.now() + 15000;
+      async function claim(onlyIf) {
+        return bucket.put(pendingKey, crypto.randomUUID(), {
+          customMetadata: { ...customMetadata, pending: String(expires) }, onlyIf
+        });
+      }
+      let entry = await bucket.get(address);
+      if (!entry) {
+        let lease = await claim(createOnly).catch(() => null);
+        if (!lease) {
+          const pending = await bucket.head(pendingKey);
+          if (pending?.etag && pending.customMetadata?.sourceKey === sourceKey &&
+            pending.customMetadata.sourceEtag === sourceEtag && Number(pending.customMetadata.pending) <= Date.now()) {
+            lease = await claim({ etagMatches: pending.etag });
+          }
+          if (!lease) {
+            // Wait briefly for a simultaneous writer. On persistent failure prefer rendering to blocking the page.
+            for (const delay of [30, 60, 120, 240]) {
+              if (pending) await new Promise(resolve => setTimeout(resolve, delay));
+              entry = await bucket.get(address);
+              if (entry || !pending) break;
+            }
+          }
+        }
+        if (lease) {
+          result.finish = async bytes => {
+            try {
+              if (bytes?.byteLength && bytes.byteLength <= maxOutput && bytes.byteLength < original.size &&
+                inspectWebp(bytes)?.width <= width) {
+                await bucket.put(address, bytes, {
+                  onlyIf: createOnly, customMetadata, httpMetadata: { contentType: "image/webp" }
+                });
+              }
+            } catch { /* Storage is optional. The current reader still gets the transformed image. */ }
+            // Clear a completed or unproductive claim promptly. Leave late writers to the hourly sweep.
+            if (Date.now() < expires - 1000) {
+              try { await bucket.delete(pendingKey); } catch { /* The claim also expires independently. */ }
+            }
+          };
+          return result;
+        }
+      }
+      if (entry?.customMetadata?.sourceKey === sourceKey && entry.customMetadata.sourceEtag === sourceEtag &&
+        entry.httpMetadata?.contentType === "image/webp" && entry.size > 0 && entry.size <= maxOutput &&
+        entry.size < original.size && entry.body) {
+        result.response = new Response(entry.body, { headers: { "content-type": "image/webp" } });
+        if (!result.bytes) original.body?.cancel?.().catch(() => {});
+      } else {
+        entry?.body?.cancel?.().catch(() => {});
+      }
+    } catch { /* Derived storage must never prevent rendering from the original. */ }
+    return result;
+  }
+  return { key, acceptsWebp, defaultRecipe, prepare };
+})("site-image-variants/v1/", function staticWebpDimensions(buffer) {
+  try {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    if (bytes.byteLength < 20) return null;
+    const ascii = (start, length) => String.fromCharCode(...bytes.subarray(start, start + length));
+    if (ascii(0, 4) !== "RIFF" || ascii(8, 4) !== "WEBP") return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const declaredEnd = view.getUint32(4, true) + 8;
+    if (declaredEnd !== bytes.byteLength) return null;
+    let offset = 12, extended = false, alphaChunk = false, imageHasAlpha = false, imageCount = 0, imageType = "", imageWidth = 0, imageHeight = 0;
+    let canvasWidth = 0, canvasHeight = 0;
+    while (offset < declaredEnd) {
+      if (offset + 8 > declaredEnd) return null;
+      const type = ascii(offset, 4), size = view.getUint32(offset + 4, true);
+      const data = offset + 8, end = data + size + (size & 1);
+      if (end > declaredEnd) return null;
+      if (type === "VP8X") {
+        if (extended || offset !== 12 || size !== 10) return null;
+        extended = true;
+        const flags = bytes[data];
+        // ICC, EXIF, XMP, animation, and reserved bits are all refused.
+        if (flags & 0xef) return null;
+        canvasWidth = 1 + bytes[data + 4] + (bytes[data + 5] << 8) + (bytes[data + 6] << 16);
+        canvasHeight = 1 + bytes[data + 7] + (bytes[data + 8] << 8) + (bytes[data + 9] << 16);
+      } else if (type === "ALPH") {
+        if (!extended || alphaChunk || imageCount || size < 1) return null;
+        alphaChunk = true;
+      } else if (type === "VP8 ") {
+        if (++imageCount !== 1 || size < 10) return null;
+        if ((bytes[data] & 1) !== 0 || bytes[data + 3] !== 0x9d || bytes[data + 4] !== 0x01 || bytes[data + 5] !== 0x2a) return null;
+        imageWidth = view.getUint16(data + 6, true) & 0x3fff;
+        imageHeight = view.getUint16(data + 8, true) & 0x3fff;
+        imageType = type;
+      } else if (type === "VP8L") {
+        if (++imageCount !== 1 || size < 5 || bytes[data] !== 0x2f) return null;
+        imageWidth = 1 + bytes[data + 1] + ((bytes[data + 2] & 0x3f) << 8);
+        imageHeight = 1 + (bytes[data + 2] >> 6) + (bytes[data + 3] << 2) + ((bytes[data + 4] & 0x0f) << 10);
+        imageHasAlpha = Boolean(bytes[data + 4] & 0x10);
+        if ((bytes[data + 4] >> 5) !== 0) return null;
+        imageType = type;
+      } else return null;
+      offset = end;
+    }
+    if (imageCount !== 1 || !imageWidth || !imageHeight) return null;
+    if (alphaChunk && imageType !== "VP8 ") return null;
+    if (extended && (imageWidth !== canvasWidth || imageHeight !== canvasHeight || Boolean(bytes[20] & 0x10) !== (alphaChunk || imageHasAlpha))) return null;
+    return { width: imageWidth, height: imageHeight };
+  } catch {
+    return null;
+  }
+}, 2097152, 153600);
 const MAX_WIDTH = 2000;
 // The width of a picture whose address does not say.
 const SCREEN_WIDTH = 1600;
@@ -65,7 +238,7 @@ const PHONE_WIDTH = 1080;
 // is 270 KB and looks the same beside the original. A picture that can afford less asks with ?q=.
 const IMAGE_QUALITY = 80;
 // Up to this weight a bare address serves the stored bytes. They are already light enough, and it spends no resize.
-const LIGHT_IMAGE_BYTES = 150 * 1024;
+const LIGHT_IMAGE_BYTES = 153600;
 const RESIZABLE_TYPES = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp", "image/avif"]);
 // Bump to abandon everything cached under the old behaviour.
 //
@@ -74,7 +247,7 @@ const RESIZABLE_TYPES = new Set(["image/jpeg", "image/jpg", "image/png", "image/
 // was being re-encoded to 3.4MB kept being served at 3.4MB from whichever edge
 // had it. The version is part of the cache key, not the URL the page asks for,
 // so nothing in the site's markup has to change.
-const CACHE_VERSION = "4";
+const CACHE_VERSION = "5";
 const FORMATS = { webp: "image/webp", avif: "image/avif", jpeg: "image/jpeg", png: "image/png" };
 
 // The managed forms' bot check (scripts/form-check-rewriter.js): reCAPTCHA, Turnstile or none, read from secrets.
@@ -96,7 +269,7 @@ function imageVariant(request) {
   const agent = request.headers.get("user-agent") || "";
   return {
     phone: /Mobi/i.test(agent) && !/iPad/i.test(agent),
-    webp: (request.headers.get("accept") || "").includes("image/webp")
+    webp: imageVariants.acceptsWebp(request)
   };
 }
 
@@ -117,14 +290,24 @@ async function serveImage(request, env, ctx, url) {
   const variant = imageVariant(request);
   const cache = caches.default;
   const cacheKey = imageCacheKey(request, url, variant);
-  const cached = await cache.match(cacheKey);
-  if (cached) return cached;
-
   if (!env.MEDIA) return new Response("Not found", { status: 404 });
   const relative = decodeURIComponent(url.pathname.slice("/images/".length));
   // The platform's records sit beside the pictures (meta/, snapshots/, blueprints/, source/, pages/, sitemaps/): never served.
   if (/^(?:meta|snapshots|blueprints|source|pages|sitemaps)\//i.test(relative) || /(?:^|\/)\.\.(?:\/|$)/.test(relative)) return new Response("Not found", { status: 404 });
   const key = MEDIA_PREFIX + relative;
+  const cached = await cache.match(cacheKey);
+  if (cached) {
+    // A cached rendition cannot outlive a replacement or deletion. Only its cache copy carries the source tag.
+    const version = cached.headers.get("x-ww-source-tag");
+    if (!version) return cached;
+    const source = await env.MEDIA.head(key).catch(() => null);
+    if (source?.etag === version) {
+      const fresh = new Response(cached.body, cached);
+      fresh.headers.delete("x-ww-source-tag");
+      return fresh;
+    }
+    cached.body?.cancel().catch(() => {});
+  }
   const object = await env.MEDIA.get(key);
   // Not in media: a photo committed under public/images/ is still this site's to serve.
   if (!object) return url.pathname === new URL(request.url).pathname ? env.ASSETS.fetch(request) : new Response("Not found", { status: 404 });
@@ -142,26 +325,30 @@ async function serveImage(request, env, ctx, url) {
     : Math.min(askedWidth || (bare ? SCREEN_WIDTH : 0), variant.phone ? PHONE_WIDTH : MAX_WIDTH);
 
   let response;
+  const standard = variant.webp && imageVariants.defaultRecipe(url);
+  let ready = {};
+  let rendition;
   try {
-    // A light picture is served as it is stored, so Images runs only where it
-    // saves something, avoiding a transformation and decode on every photo.
     if (bare && !(variant.webp && worthResizing(object, key))) {
       const headers = new Headers({ "cache-control": "public, max-age=31536000, immutable" });
       object.writeHttpMetadata(headers);
       headers.set("etag", object.httpEtag);
       response = new Response(object.body, { headers });
     } else {
-      if (!env.IMAGES) throw new Error("no images binding");
-      let pipeline = env.IMAGES.input(object.body);
-      // scale-down: a picture narrower than the screen is never blown up to fit the number.
-      if (width) pipeline = pipeline.transform({ width, fit: "scale-down" });
-      const result = await pipeline.output(format === "image/png" ? { format } : { format, quality });
-      const resized = result.response();
-      const bytes = await resized.arrayBuffer();
-      // A picture already squeezed harder than this comes out heavier than it went in (175 KB became 300). Sizing it
-      // must never cost weight, so the stored one is the answer, unless the address asked for a format it is not in.
-      if (!requestedFormat && bytes.byteLength >= object.size) throw new Error("the stored picture is lighter");
-      response = new Response(bytes, { headers: resized.headers });
+      if (standard) ready = await imageVariants.prepare(env.MEDIA, key, object, width, variant.webp);
+      response = ready.response;
+      if (!response) {
+        if (!env.IMAGES) throw new Error("no images binding");
+        let pipeline = env.IMAGES.input(ready.bytes ? new Response(ready.bytes).body : object.body);
+        if (width) pipeline = pipeline.transform({ width, fit: "scale-down" });
+        const result = await pipeline.output(format === "image/png" ? { format } : { format, quality });
+        const resized = result.response();
+        if (!resized.ok) throw new Error("image processing failed");
+        const bytes = await resized.arrayBuffer();
+        if (!bytes.byteLength || (!requestedFormat && bytes.byteLength >= object.size)) throw new Error("the stored picture is lighter");
+        if (resized.headers.get("content-type") === "image/webp") rendition = bytes;
+        response = new Response(bytes, { headers: resized.headers });
+      }
       response.headers.set("cache-control", "public, max-age=31536000, immutable");
     }
   } catch {
@@ -175,10 +362,14 @@ async function serveImage(request, env, ctx, url) {
       headers.set("content-type", original.httpMetadata.contentType);
     }
     response = new Response(original.body, { headers });
+  } finally {
+    if (ready.finish) ctx.waitUntil(ready.finish(rendition));
   }
 
   response.headers.set("vary", "Accept, User-Agent");
-  ctx.waitUntil(cache.put(cacheKey, response.clone()));
+  const copy = response.clone();
+  if (ready.preset && (ready.response || rendition)) copy.headers.set("x-ww-source-tag", object.etag);
+  ctx.waitUntil(cache.put(cacheKey, copy));
   return response;
 }
 
