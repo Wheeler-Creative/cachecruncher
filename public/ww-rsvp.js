@@ -19,6 +19,7 @@ import { cardLook, cardWords, dayWords, drawCard, eventWhen } from "/ww-rsvp-car
 
 const WORDS = {
   en: {
+    checkDomain: (name) => `Please check @${name}. It may not receive email.`, useDomain: (name) => `Use @${name}`, keepDomain: "Keep my address",
     enterCode: "Enter the code from your invitation.", codeLabel: "Invitation code", codeButton: "Open",
     title: "Invitation", opening: "Opening your invitation…", open: "Open your invitation", again: "Play the card again",
     badLink: "This invitation link doesn't work. Please use the whole link from your invitation.",
@@ -46,6 +47,7 @@ const WORDS = {
     askButton: "Send request", searchAgain: "Search again", asked: "Your request is sent", pending: "The hosts still need to confirm you."
   },
   tr: {
+    checkDomain: (name) => `Lütfen @${name} alan adını kontrol edin. E-posta alamayabilir.`, useDomain: (name) => `@${name} kullan`, keepDomain: "Adresimi olduğu gibi bırak",
     enterCode: "Davetiyenizdeki kodu girin.", codeLabel: "Davetiye kodu", codeButton: "Aç",
     title: "Davetiye", opening: "Davetiyeniz açılıyor…", open: "Davetiyenizi açın", again: "Kartı yeniden oynat",
     badLink: "Bu davetiye bağlantısı çalışmıyor. Lütfen davetiyenizdeki bağlantının tamamını kullanın.",
@@ -73,6 +75,7 @@ const WORDS = {
     askButton: "İsteği gönder", searchAgain: "Yeniden ara", asked: "İsteğiniz gönderildi", pending: "Ev sahiplerinin sizi onaylaması gerekiyor."
   },
   es: {
+    checkDomain: (name) => `Revisa @${name}. Es posible que no reciba correos.`, useDomain: (name) => `Usar @${name}`, keepDomain: "Conservar mi dirección",
     enterCode: "Escribe el código de tu invitación.", codeLabel: "Código de invitación", codeButton: "Abrir",
     title: "Invitación", opening: "Abriendo tu invitación…", open: "Abre tu invitación", again: "Ver la tarjeta otra vez",
     badLink: "Este enlace de invitación no funciona. Usa el enlace completo de tu invitación.",
@@ -431,6 +434,7 @@ function form() {
       field("postalCode", "postal-code"), field("country", "country-name")));
   }
   const error = el("p", { class: "wwr-error", role: "alert" });
+  let acceptedEmail = "";
   const sendWords = () => (view.guest.repliedAt ? words.update : asking ? words.askButton : words.send);
   const button = el("button", { type: "submit", class: "wwr-button" }, sendWords());
   box.append(error, button);
@@ -442,6 +446,7 @@ function form() {
     error.textContent = "";
     button.disabled = true; button.textContent = words.sending;
     const reply = replyToSend();
+    if (reply.contact?.email && reply.contact.email !== acceptedEmail) reply.checkEmail = true;
     try {
       const saved = await saveReply(reply);
       // Through the shared link: from here on this is their own reply, under their own code.
@@ -450,6 +455,24 @@ function form() {
       editing = false;
       after(true);
     } catch (failure) {
+      if (failure.status === 422 && failure.body?.state === "checkEmail") {
+        button.disabled = false; button.textContent = sendWords();
+        const input = box.querySelector("#wwr-email"), { domain, suggestion } = failure.body;
+        if (!input || input.value.trim() !== reply.contact.email) return;
+        const choose = (name) => {
+          if (input.value.trim() !== reply.contact.email) return;
+          input.value = reply.contact.email.replace(/@[^@]+$/, () => "@" + name);
+          input.dispatchEvent(new Event("input"));
+          acceptedEmail = input.value;
+          box.requestSubmit();
+        };
+        error.textContent = words.checkDomain(domain) + " ";
+        if (suggestion) error.append(el("button", { type: "button", class: "wwr-link", onclick: () => choose(suggestion) }, words.useDomain(suggestion)));
+        error.append(el("button", { type: "button", class: "wwr-link", onclick: () => choose(domain) }, words.keepDomain));
+        input.addEventListener("input", () => { error.textContent = ""; }, { once: true });
+        input.focus();
+        return;
+      }
       if (failure.status === 409 && failure.body?.state === "already") { error.textContent = words.already; button.disabled = false; button.textContent = sendWords(); return; }
       // Told "changed" with these very answers: an earlier try arrived after all (ours, or the browser's own resend of
       // a request whose connection dropped), and the reply is saved.

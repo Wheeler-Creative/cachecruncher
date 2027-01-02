@@ -16597,8 +16597,9 @@ async function languageBuild(site, rendered, { strict = false, strictLanguages =
   const pages2 = rendered.filter(([, html]) => !load4(html)("meta[name=robots]").attr("content")?.includes("noindex")).map(([file, html]) => [file, protectLanguageBrand(ownerLanguageSource(html, snapshot), config.keep || [])]);
   const languages = [source, ...targets];
   const slashed = new Set(pages2.filter(([file, html]) => {
-    const canonical = decoded(canonicalPath(html, origin) || "");
-    return canonical.endsWith("/") && normalizeRoute2(canonical) === fileRoute(file);
+    const canonical = canonicalPath(html, origin);
+    const address = canonical === null ? servedAddress(file) : decoded(canonical);
+    return address.endsWith("/") && normalizeRoute2(address) === fileRoute(file);
   }).map(([file]) => file));
   const route2 = (language, file) => {
     const address = language === source ? fileRoute(file) : localizedRoute(fileRoute(file), language);
@@ -16783,6 +16784,7 @@ function canonicalPath(html, origin = "") {
   }
   return null;
 }
+var servedAddress = (file) => /\/index\.html?$/i.test(file) ? `${fileRoute(file)}/` : fileRoute(file);
 var NOT_PUBLIC = (html) => [...String(html || "").matchAll(/<meta\b[^>]*>/gi)].some(([tag]) => /\bname\s*=\s*["']?robots\b/i.test(tag) && /\bcontent\s*=\s*["'][^"']*noindex/i.test(tag));
 var NOT_A_PAGE = /(?:^|\/)(?:404|google[0-9a-f]{16}|yandex_[0-9a-f]{16})\.html$/i;
 var manifestKey = (file) => file === "index.html" ? "/" : `/${file.replace(/index\.html$/, "")}`;
@@ -16843,8 +16845,14 @@ function siteSitemap(saved, pages2, { manifest = null, isFile = () => false } = 
     const address = decoded(url.pathname);
     const page = built.get(normalizeRoute2(address));
     if (page ? notListed(page.file, page.html, manifest) : !(SHOP_ADDRESS.test(address) || isFile(address))) return "";
+    const again = kept.has(normalizeRoute2(address));
     kept.add(normalizeRoute2(address));
-    return entry;
+    if (!page || url.search) return entry;
+    if (again) return "";
+    const named = canonicalPath(page.html);
+    const served = named === null ? servedAddress(page.file) : decoded(named);
+    if (served === address || normalizeRoute2(served) !== normalizeRoute2(address)) return entry;
+    return entry.replace(loc, () => loc.replace(/\/*(?=#|$)/, () => served.endsWith("/") ? "/" : ""));
   });
   const files = [...built.values()].map(({ file }) => `/${file.replace(/(^|\/)index\.html$/i, "$1").replace(/\.html?$/i, "")}`);
   const added = sitemapAddresses(files, pages2, { manifest }).filter((address) => !kept.has(normalizeRoute2(decoded(address)))).map((address) => `<url><loc>${xml(origin + encodeURI(decoded(address)))}</loc></url>`).join("");

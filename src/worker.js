@@ -2104,7 +2104,8 @@ async function serveCommerceShop(env, url) {
     ...(ratio ? { "data-ww-product-image-ratio": ratio } : {}),
     // The owner's filter bar layout and look, read by the store's stylesheet before the bar is drawn.
     ...(["row", "side", "menu"].includes(display.filterLayout) ? { "data-ww-store-filter-layout": display.filterLayout } : {}),
-    ...(display.filterLook === "quiet" ? { "data-ww-store-filter-look": "quiet" } : {}), style };
+    ...(display.filterLook === "quiet" ? { "data-ww-store-filter-look": "quiet" } : {}),
+    ...(display.filterOptions?.count === false ? { "data-ww-store-no-count": "" } : {}), style };
   if (theme) attributes["data-ww-product-cards"] = "";
   if (themePageSize) attributes["data-ww-product-page-size"] = String(themePageSize);
   const look = (theme?.controls ? " data-ww-product-controls" : "") + Object.entries(attributes).map(([name, value]) => ' ' + name + (value === "" ? "" : '="' + value + '"')).join("");
@@ -2709,7 +2710,8 @@ async function contactBody(request) {
 
 // A website whose server holds the platform's form token hands each checked message to the platform, which sends it
 // to the recipient the owner chose (and can change without touching this code) and records the delivery. The local
-// EMAIL binding is the fallback while the platform cannot be reached.
+// EMAIL binding is the fallback while the platform cannot be reached, and a message neither could send is kept for the
+// platform to deliver (deliverOrKeep).
 const FORM_PROOF_HEADER = "x-ww-form-proof";
 
 async function handleContact(request, env, ctx) {
@@ -2775,13 +2777,7 @@ async function handleContact(request, env, ctx) {
       { status: result.outcome === "reject" ? 400 : 200, headers: { "cache-control": "no-store" } });
   }
   if (result.outcome === "deliver") {
-    ctx.waitUntil((platformDelivery
-      ? deliverThroughPlatform(env, result.email, "", formId, source).then((outcome) => {
-        if (outcome.delivered || !outcome.fallback || !CONTACT_CONFIGURED || !env.EMAIL) return outcome.delivered ? null : Promise.reject(new Error("not delivered"));
-        console.error(JSON.stringify({ event: "contact_platform_fallback", detail: String(outcome.detail || "").slice(0, 120) }));
-        return deliverContactEmail(env, result.email);
-      })
-      : deliverContactEmail(env, result.email)).catch(() => console.error(JSON.stringify({ event: "contact_delivery_failed" }))));
+    ctx.waitUntil(deliverOrKeep(env, result.email, formId, source));
     // The news tick: apart from the message, which is delivered whatever becomes of the signup.
     if (result.news && signupToken(env)) {
       ctx.waitUntil(captureSubscriber(request, env, { ...result.news, consent: true, source })
@@ -2830,11 +2826,43 @@ function uncheckedEmail(email) {
     html: String(email.html || "").replace("<body>", "<body><p><em>" + UNCHECKED_NOTE + "</em></p>") };
 }
 
+// The visitor is thanked before their message is delivered, so one that nobody could send is kept in private storage, where
+// the platform finds it and delivers it (src/email/waiting-form-messages.js there). It holds no token.
+async function deliverOrKeep(env, email, formId, source) {
+  if (env.WW_FORM_DELIVERY_TOKEN) {
+    const outcome = await deliverThroughPlatform(env, email, "", formId, source);
+    if (outcome.delivered) return;
+    console.error(JSON.stringify({ event: "contact_platform_fallback", detail: String(outcome.detail || "").slice(0, 120) }));
+  }
+  if (CONTACT_CONFIGURED && env.EMAIL) {
+    try {
+      await deliverContactEmail(env, email);
+      return;
+    } catch { console.error(JSON.stringify({ event: "contact_delivery_failed" })); }
+  }
+  const key = "site-forms-waiting/" + CONTACT_SITE_ID + "/" + crypto.randomUUID() + ".json";
+  const waiting = JSON.stringify({ v: 1, at: new Date().toISOString(), form: formId || "", source: Object.values(passSource(source ? { ...source, browser: null } : null))[0] || "",
+    email: { subject: email.subject, text: email.text, html: email.html, replyTo: email.replyTo } });
+  for (const pause of [0, 1500]) {
+    try {
+      if (pause) await new Promise((resolve) => setTimeout(resolve, pause));
+      await env.MEDIA.put(key, waiting, { httpMetadata: { contentType: "application/json" } });
+      console.log(JSON.stringify({ event: "contact_message_waiting" }));
+      return;
+    } catch { /* tried once more, then said below */ }
+  }
+  console.error(JSON.stringify({ event: "contact_message_lost" }));
+}
+
+// Work done after the answer has about thirty seconds, so a message in the background is not waited for longer than
+// leaves time to send it another way or keep it. The setup test waits for its answer.
+const PLATFORM_DELIVERY_MS = 20000;
 async function deliverThroughPlatform(env, email, proof, formId = "", source = null) {
   try {
     const response = await fetch(SUBSCRIBER_PLATFORM_ORIGIN + "/api/forms/deliver", {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json", "user-agent": "WheelerWebsites-Generated-Site/1.0", ...passSource(source) },
+      ...(proof ? {} : { signal: AbortSignal.timeout(PLATFORM_DELIVERY_MS) }),
       body: JSON.stringify({ siteId: CONTACT_SITE_ID, token: env.WW_FORM_DELIVERY_TOKEN, ...(proof ? { proof } : {}), ...(formId ? { form: formId } : {}),
         email: { subject: email.subject, text: email.text, html: email.html, replyTo: email.replyTo } })
     });
@@ -3226,7 +3254,7 @@ const { routeRsvp } = (function createRsvpRuntime({ siteId, siteName, platformOr
     return null;
   }
   return { routeRsvp };
-})({ siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN, version: 3 });
+})({ siteId: CONTACT_SITE_ID, siteName: STORE_SITE_NAME, platformOrigin: COMMERCE_PLATFORM_ORIGIN, version: 4 });
 
 // The website's icon (docs/site-icon.md): the picture the owner chose, or the website's initials on its own button
 // colour, drawn here. Share the warm read with this request only. A different page or an older icon URL
@@ -3445,7 +3473,7 @@ const siteRequestHandler = {
         turnstileEnabled: formCheckCapabilities(env).formCheckProvider === "turnstile",
         siteApi: SITE_API_PREFIX,
         // The invitation page (/rsvp/) and its replies, at this version (scripts/invitations/rsvp-runtime.mjs).
-        rsvp: 3
+        rsvp: 4
       }, {
         headers: { "cache-control": "no-store" }
       });
